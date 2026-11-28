@@ -571,3 +571,42 @@ $ssl_preread_server_name = my.sni.server.name while prereading client data
 assertion failed!
 lua entry thread aborted
 --- skip_nginx: 8: >= 1.25.5
+
+
+
+=== TEST 13: peek after a receive timeout with partial data
+--- stream_config
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        lua_socket_log_errors off;
+
+        preread_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            sock:settimeout(200)
+            local reader = ngx.thread.spawn(function()
+                return sock:receive(2)
+            end)
+            assert(sock:send("ready\n"))
+            local ok, data, err, partial = ngx.thread.wait(reader)
+            assert(ok and data == nil and err == "timeout" and partial == "a")
+
+            local peek_ok, msg = pcall(sock.peek, sock, 0)
+            assert(not peek_ok, "peek returned normally")
+            ngx.ctx.peek_error = msg
+        }
+
+        content_by_lua_block {
+            ngx.say(ngx.ctx.peek_error)
+        }
+    }
+--- stream_server_config
+    content_by_lua_block {
+        local sock = assert(ngx.socket.connect("127.0.0.1", $TEST_NGINX_RAND_PORT_1))
+        assert(sock:receive() == "ready")
+        assert(sock:send("a"))
+        ngx.say(assert(sock:receive()))
+    }
+--- stream_response
+attempt to peek on a consumed socket
+--- no_error_log
+[error]

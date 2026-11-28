@@ -209,3 +209,58 @@ hello
 aaab
 --- no_error_log
 [error]
+
+
+
+=== TEST 8: peek on a consumed request socket after a line limit error
+--- stream_server_config
+    lua_socket_max_line_size 4;
+    lua_socket_log_errors off;
+
+    preread_by_lua_block {
+        local sock = assert(ngx.req.socket())
+        assert(sock:receive(1) == "x")
+        local line, err = sock:receive()
+        assert(line == nil and err == "line too long", err)
+
+        local ok, msg = pcall(sock.peek, sock, 1)
+        assert(not ok, "peek returned normally")
+        ngx.ctx.peek_error = msg
+    }
+
+    content_by_lua_block {
+        ngx.say(ngx.ctx.peek_error)
+    }
+--- stream_request chomp
+xabcde
+--- stream_response
+attempt to peek on a consumed socket
+--- no_error_log
+[error]
+
+
+
+=== TEST 9: peek after the first line read returns partial data
+--- stream_server_config
+    lua_socket_max_line_size 4;
+    lua_socket_log_errors off;
+
+    preread_by_lua_block {
+        local sock = assert(ngx.req.socket())
+        local line, err, partial = sock:receive()
+        assert(line == nil and err == "line too long" and partial == "abcd", err)
+
+        local ok, msg = pcall(sock.peek, sock, 0)
+        assert(not ok, "peek returned normally")
+        ngx.ctx.peek_error = msg
+    }
+
+    content_by_lua_block {
+        ngx.say(ngx.ctx.peek_error)
+    }
+--- stream_request chomp
+abcde
+--- stream_response
+attempt to peek on a consumed socket
+--- no_error_log
+[error]
