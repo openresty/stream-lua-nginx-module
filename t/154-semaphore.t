@@ -114,16 +114,17 @@ ngx_http_lua_sema_handler would use the freed memory.
                 end
             end
             local co = ngx.thread.spawn(sem_wait)
-            ngx.log(ngx.INFO, "ngx.sem post start")
-            sem:post()
-            ngx.log(ngx.INFO, "ngx.sem post end")
-
             ngx.say("hello")
             local ok, err = ngx.flush(true)
             if not ok then
                 ngx.log(ngx.ERR, "flush failed: ", err)
                 return
             end
+
+            -- Nothing may yield between posting and exiting.
+            ngx.log(ngx.INFO, "ngx.sem post start")
+            sem:post()
+            ngx.log(ngx.INFO, "ngx.sem post end")
             ngx.exit(200)
             ngx.say("not reach here")
         }

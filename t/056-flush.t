@@ -13,7 +13,7 @@ use Test::Nginx::Socket::Lua::Stream;
 
 repeat_each(2);
 
-plan tests => repeat_each() * 12;
+plan tests => repeat_each() * 15;
 
 #no_diff();
 no_long_string();
@@ -30,11 +30,15 @@ __DATA__
             ngx.log(ngx.ERR, "flush failed: ", err)
             return
         end
+
+        -- The first free chain link may be the empty flush marker.
         ngx.say("hiya")
+        ngx.say("done")
     }
 --- stream_response
 hello, world
 hiya
+done
 --- no_error_log
 [error]
 --- error_log
@@ -208,3 +212,24 @@ qr/lua flush requires waiting: buffered 0x[0-9a-f]+, delayed:1/,
 --- no_error_log
 [error]
 --- timeout: 4
+
+
+
+=== TEST 7: a preread coroutine can decline after flushing
+--- stream_server_config
+    preread_by_lua_block {
+        local co = coroutine.create(function()
+            ngx.say("preread")
+            assert(ngx.flush(true))
+            return ngx.exit(ngx.DECLINED)
+        end)
+        assert(coroutine.resume(co))
+    }
+    content_by_lua_block {
+        ngx.say("content")
+    }
+--- stream_response
+preread
+content
+--- no_error_log
+[error]

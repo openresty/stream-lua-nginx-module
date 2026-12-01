@@ -1441,7 +1441,7 @@ ngx_stream_lua_process_flushing_coroutines(ngx_stream_lua_request_t *r,
         ctx->cur_co_ctx = coctx;
 
         rc = ngx_stream_lua_flush_resume_helper(r, ctx);
-        if (rc == NGX_ERROR || rc >= NGX_OK) {
+        if (rc != NGX_DONE) {
             return rc;
         }
 
@@ -1476,7 +1476,7 @@ ngx_stream_lua_process_flushing_coroutines(ngx_stream_lua_request_t *r,
                 ctx->cur_co_ctx = &coctx[i];
 
                 rc = ngx_stream_lua_flush_resume_helper(r, ctx);
-                if (rc == NGX_ERROR || rc >= NGX_OK) {
+                if (rc != NGX_DONE) {
                     return rc;
                 }
 

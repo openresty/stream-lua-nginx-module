@@ -2949,6 +2949,8 @@ stream lua tcp socket queue connect operation for connection pool "cancel_queued
             end)
         end
 
+        -- Enter timer dispatch before posting either waiter.
+        ngx.sleep(0.001)
         local w1 = waiter("w1")
         local w2 = waiter("w2")
 
@@ -3533,6 +3535,8 @@ lua tcp socket abort queueing
             end)
         end
 
+        -- Enter timer dispatch before posting either waiter.
+        ngx.sleep(0.001)
         local w1 = waiter("w1")
         local w2 = waiter("w2")
         local spinner = ngx.thread.spawn(function()
@@ -4118,12 +4122,6 @@ lua tcp socket queue connect operation for connection pool "legacy_replaces_idle
     lua_socket_log_errors off;
 
     content_by_lua_block {
-        local ffi = require "ffi"
-        pcall(ffi.cdef, [[
-            int getpid(void);
-            int kill(int pid, int sig);
-        ]])
-
         -- collected by lua_close(), which runs after the pools are freed
         local marker = newproxy(true)
         getmetatable(marker).__gc = function()
@@ -4140,6 +4138,7 @@ lua tcp socket queue connect operation for connection pool "legacy_replaces_idle
                                                 pool_size = 1, backlog = 1}))
         assert(idle:setkeepalive())
 
+        local queued = assert(require("ngx.semaphore").new())
         assert(ngx.timer.at(0, function()
             local holder = assert(ngx.socket.connect("127.0.0.1", port,
                                                      opts))
@@ -4151,19 +4150,22 @@ lua tcp socket queue connect operation for connection pool "legacy_replaces_idle
                 end)
             end
 
+            queued:post()
             ngx.sleep(10)
             holder:close()
         end))
 
-        -- let the timer queue its connects
-        ngx.sleep(0.05)
+        assert(queued:wait(2))
         ngx.say("ok")
-
-        -- the process exits once the response is out, with both connects
-        -- still queued (the http server driving the test runs in it too)
-        assert(ngx.timer.at(0.05, function()
-            ffi.C.kill(ffi.C.getpid(), 15)
-        end))
+    }
+--- config
+    log_by_lua_block {
+        -- The HTTP driver has finished sending the stream response.
+        if ngx.var.uri == "/t" then
+            local ffi = require "ffi"
+            pcall(ffi.cdef, [[int kill(int pid, int sig);]])
+            assert(ffi.C.kill(ngx.worker.pid(), 15) == 0)
+        end
     }
 --- stream_response
 ok

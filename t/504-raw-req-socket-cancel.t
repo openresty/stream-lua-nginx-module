@@ -129,16 +129,18 @@ session alive
         content_by_lua_block {
             local sock = assert(ngx.req.socket())
             local port = ngx.var.server_port
+            local disconnected = assert(require("ngx.semaphore").new())
             assert(ngx.on_abort(function()
                 local data, err = sock:receive(1)
                 assert(data == nil and err == "closed", err)
                 ngx.shared.aborted:incr(port, 1, 0)
-                ngx.exit(200)
+                disconnected:post()
             end))
             local reader = ngx.thread.spawn(function() return sock:receive(1) end)
             assert(ngx.thread.kill(reader))
             ngx.say("canceled")
-            ngx.sleep(5)
+            assert(ngx.flush(true))
+            assert(disconnected:wait(30), "client did not disconnect")
         }
     }
 --- stream_server_config
@@ -165,6 +167,8 @@ session alive
             ngx.say("aborted twice")
         end
     }
+--- log_level: info
+--- timeout: 60
 --- stream_response
 aborted twice
 aborted twice
@@ -188,6 +192,7 @@ aborted twice
             local reader = ngx.thread.spawn(function() return sock:receive(1) end)
             assert(ngx.thread.kill(reader))
             ngx.say("canceled")
+            assert(ngx.flush(true))
             local deadline = ngx.now() + 2
             while tonumber(ngx.var.bytes_received) < 4 do
                 assert(ngx.now() < deadline, "preread did not buffer input")
@@ -238,10 +243,14 @@ abcdefgh
             local reader = ngx.thread.spawn(function() return sock:peek(1) end)
             assert(ngx.thread.kill(reader))
             ngx.say("canceled")
+            assert(ngx.flush(true))
+            local deadline = ngx.now() + 2
             while tonumber(ngx.var.bytes_received) < 4 do
+                assert(ngx.now() < deadline, "preread did not buffer input")
                 ngx.sleep(0.01)
             end
             ngx.say("buffer full")
+            assert(ngx.flush(true))
             ngx.sleep(5)
             error("session still running after disconnect")
         }
@@ -341,12 +350,16 @@ closed
             local reader = ngx.thread.spawn(function() return sock:receive(1) end)
             assert(ngx.thread.kill(reader))
             ngx.say("canceled")
+            assert(ngx.flush(true))
 
+            local deadline = ngx.now() + 2
             while not ngx.shared.handoff:get("prefix sent") do
+                assert(ngx.now() < deadline, "client did not send prefix")
                 ngx.sleep(0.01)
             end
 
             ngx.say("next")
+            assert(ngx.flush(true))
             return ngx.exit(ngx.DECLINED)
         }
         proxy_pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
@@ -396,7 +409,10 @@ abcdefgh
             local reader = ngx.thread.spawn(function() return sock:receive(1) end)
             assert(ngx.thread.kill(reader))
             ngx.say("ready")
+            assert(ngx.flush(true))
+            local deadline = ngx.now() + 2
             while not ngx.shared.handoff:get("sent") do
+                assert(ngx.now() < deadline, "client did not send payload")
                 ngx.sleep(0.01)
             end
             ngx.sleep(0)
@@ -644,6 +660,7 @@ router bytes received: 7
             local peek_bytes = ngx.var.bytes_received
             assert(sock:receive() == "route")
             ngx.say(peek_bytes, " ", ngx.var.bytes_received)
+            assert(ngx.flush(true))
             return ngx.exit(ngx.DECLINED)
         }
         return fallback;

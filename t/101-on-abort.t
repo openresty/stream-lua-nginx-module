@@ -541,10 +541,12 @@ x
             end))
 
             ngx.say("ready")
+            assert(ngx.flush(true))
             local first = assert(sock:receive(1))
             -- Leave the second byte queued while the abort monitor runs.
             ngx.sleep(0)
             ngx.say(first, assert(sock:receive(1)))
+            assert(ngx.flush(true))
 
             data = assert(sock:receive(1))
             ngx.sleep(5)
@@ -590,6 +592,7 @@ on_abort: x
 
             local mode = assert(sock:receive(1))
             ngx.say("ready")
+            assert(ngx.flush(true))
             local line, err
             line, err, partial = sock:receive()
             assert(line == nil and err == "line too long", err)
@@ -597,6 +600,7 @@ on_abort: x
                 -- Give the monitor a turn while the last byte is still queued.
                 ngx.sleep(0)
                 ngx.say("waiting: ", partial)
+                assert(ngx.flush(true))
             end
 
             ngx.sleep(5)
@@ -649,6 +653,7 @@ on_abort: abcd
         preread_by_lua_block {
             local sock = assert(ngx.req.socket())
             ngx.say("ready")
+            assert(ngx.flush(true))
             local res, err, partial = sock:receive()
             assert(res == nil and err == "line too long" and partial == "abcd")
             ngx.sleep(0)
@@ -699,6 +704,7 @@ FGH
             end
 
             ngx.say("ready")
+            assert(ngx.flush(true))
             if mode == "l" then
                 local line, err, partial = sock:receive()
                 assert(line == nil and err == "line too long" and partial == "abcd")
@@ -941,6 +947,7 @@ fgh
         preread_by_lua_block {
             local sock = assert(ngx.req.socket())
             ngx.say("ready")
+            assert(ngx.flush(true))
             if ngx.shared.handoff:get("peek") then
                 assert(sock:peek(1) == "X")
             end
@@ -949,6 +956,7 @@ fgh
             local res, err, partial = sock:receive()
             assert(res == nil and err == "line too long" and partial == "abcd")
             ngx.say("next")
+            assert(ngx.flush(true))
             return ngx.exit(ngx.DECLINED)
         }
         proxy_pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
@@ -994,11 +1002,13 @@ abcdefgh
         preread_by_lua_block {
             local sock = assert(ngx.req.socket())
             ngx.say("ready")
+            assert(ngx.flush(true))
             assert(sock:peek(1) == "X")
             assert(sock:receive(1) == "X")
             local res, err, partial = sock:receive()
             assert(res == nil and err == "line too long" and partial == "abcd")
             ngx.say("next")
+            assert(ngx.flush(true))
             return ngx.exit(ngx.DECLINED)
         }
         proxy_pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
@@ -1044,6 +1054,7 @@ abcdefgh
         preread_by_lua_block {
             local sock = assert(ngx.req.socket())
             ngx.say("ready")
+            assert(ngx.flush(true))
             local read = assert(sock:receiveuntil("abab"))
             assert(read() == string.rep("x", 4094))
 
@@ -1054,6 +1065,7 @@ abcdefgh
             local res, err, partial = sock:receive()
             assert(res == nil and err == "line too long" and partial == "abcd")
             ngx.say("next")
+            assert(ngx.flush(true))
             return ngx.exit(ngx.DECLINED)
         }
         proxy_pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
@@ -1096,6 +1108,7 @@ abcdefgh
         preread_by_lua_block {
             local sock = assert(ngx.req.socket())
             ngx.say("ready")
+            assert(ngx.flush(true))
             local mode = assert(sock:receive(1))
             if mode == "s" then
                 local read = assert(sock:receiveuntil("aab"))
@@ -1109,6 +1122,7 @@ abcdefgh
                 assert(read() == "alpha")
             end
             ngx.say("next")
+            assert(ngx.flush(true))
             return ngx.exit(ngx.DECLINED)
         }
         proxy_pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
@@ -1270,6 +1284,7 @@ on_abort
             assert(ngx.on_abort(function() aborted:post() end))
             assert(sock:receive(1) == "a")
             ngx.say("ready")
+            assert(ngx.flush(true))
             assert(aborted:wait(1), "missing TCP abort callback")
             ngx.say(assert(sock:receive(1)))
         }

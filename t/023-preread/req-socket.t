@@ -646,9 +646,11 @@ h
             local sock = assert(ngx.req.socket())
             assert(sock:peek(1) == "r")
             ngx.say("prefix")
+            assert(ngx.flush(true))
             assert(sock:peek(5) == "route")
             assert(sock:receive() == "route")
             ngx.say("ready")
+            assert(ngx.flush(true))
         }
         proxy_pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
         log_by_lua_block {

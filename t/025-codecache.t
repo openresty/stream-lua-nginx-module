@@ -568,16 +568,19 @@ qr/\[alert\] \S+ stream lua_code_cache is off; this will hurt performance/
             end
             s = s .. "[f]"
         end
+        -- Finish the response write before arming the first timer. Pending
+        -- output would keep the request's Lua VM reference alive.
+        ngx.say("starting timer chain")
+        assert(ngx.flush(true))
         local ok, err = ngx.timer.at(0.01, f)
         if not ok then
-            ngx.say("failed to set timer: ", err)
+            fail("failed to set timer: ", err)
             return
         end
-        ngx.say("registered timer")
         s = "[m]"
     }
 --- stream_response
-registered timer
+starting timer chain
 
 --- wait: 0.2
 --- no_error_log
