@@ -1,11 +1,14 @@
 # vim:set ft= ts=4 sw=4 et fdm=marker:
 
+use Cwd qw(abs_path);
+use File::Basename qw(dirname);
 use Test::Nginx::Socket::Lua::Stream;
 repeat_each(2);
 
-plan tests => repeat_each() * (blocks() * 3 + 11);
+plan tests => repeat_each() * (blocks() * 3 + 12);
 
 our $HtmlDir = html_dir;
+$ENV{TEST_NGINX_CERT_DIR} ||= dirname(dirname(abs_path(__FILE__)));
 
 #$ENV{TEST_NGINX_MEMCACHED_PORT} ||= 11211;
 
@@ -608,5 +611,152 @@ lua entry thread aborted
     }
 --- stream_response
 attempt to peek on a consumed socket
+--- no_error_log
+[error]
+
+
+
+=== TEST 14: receive reads the same byte returned by peek
+--- stream_server_config
+    preread_by_lua_block {
+        local sock = assert(ngx.req.socket())
+        sock:settimeout(500)
+        ngx.say(assert(sock:peek(1)))
+        ngx.say(assert(sock:receive(1)))
+    }
+    content_by_lua return;
+--- stream_request chop
+h
+--- stream_response
+h
+h
+--- no_error_log
+[error]
+
+
+
+=== TEST 15: proxy byte count includes TCP and TLS data read ahead by peek
+--- stream_config
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_3 ssl;
+        ssl_certificate "$TEST_NGINX_CERT_DIR/cert/test.crt";
+        ssl_certificate_key "$TEST_NGINX_CERT_DIR/cert/test.key";
+        preread_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            assert(sock:peek(1) == "r")
+            ngx.say("prefix")
+            assert(sock:peek(5) == "route")
+            assert(sock:receive() == "route")
+            ngx.say("ready")
+        }
+        proxy_pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+        log_by_lua_block {
+            ngx.log(ngx.NOTICE, "router bytes received: ", ngx.var.bytes_received)
+        }
+    }
+
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+        content_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            ngx.say(assert(sock:receive()))
+        }
+    }
+--- stream_server_config
+    content_by_lua_block {
+        local ports = { $TEST_NGINX_RAND_PORT_1, $TEST_NGINX_RAND_PORT_3 }
+        for i, port in ipairs(ports) do
+            for _, together in ipairs({true, false}) do
+                local sock = assert(ngx.socket.connect("127.0.0.1", port))
+                if i == 2 then
+                    assert(sock:sslhandshake(false))
+                end
+
+                assert(sock:send(together and "route\npayload\n" or "r"))
+                assert(sock:receive() == "prefix")
+                if not together then
+                    assert(sock:send("oute\n"))
+                end
+
+                assert(sock:receive() == "ready")
+                if not together then
+                    assert(sock:send("payload\n"))
+                end
+
+                ngx.say(assert(sock:receive()))
+                assert(sock:close())
+            end
+        end
+    }
+--- stream_response
+payload
+payload
+payload
+payload
+--- grep_error_log eval: qr/router bytes received: \d+/
+--- grep_error_log_out
+router bytes received: 14
+router bytes received: 14
+router bytes received: 14
+router bytes received: 14
+--- no_error_log
+[error]
+
+
+
+=== TEST 16: reading handed-off bytes in content counts them once
+--- stream_server_config
+    preread_by_lua_block {
+        local sock = assert(ngx.req.socket())
+        ngx.ctx.sock = sock
+        assert(sock:receive(1) == "a")
+    }
+    content_by_lua_block {
+        ngx.say(assert(ngx.ctx.sock:receive(2)))
+        ngx.say(ngx.var.bytes_received)
+    }
+--- stream_request chop
+abc
+--- stream_response
+bc
+3
+--- no_error_log
+[error]
+
+
+
+=== TEST 17: bytes buffered by ssl_preread are counted before Lua reads them
+--- stream_config
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 ssl;
+        ssl_certificate "$TEST_NGINX_CERT_DIR/cert/test.crt";
+        ssl_certificate_key "$TEST_NGINX_CERT_DIR/cert/test.key";
+        ssl_preread on;
+
+        preread_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            ngx.ctx.sock = sock
+            assert(sock:peek(1) == "r")
+            ngx.say(ngx.var.bytes_received)
+            ngx.say(assert(sock:receive()))
+        }
+        content_by_lua_block {
+            ngx.say(assert(ngx.ctx.sock:receive()))
+            ngx.say(ngx.var.bytes_received)
+        }
+    }
+--- stream_server_config
+    content_by_lua_block {
+        local sock = assert(ngx.socket.connect("127.0.0.1", $TEST_NGINX_RAND_PORT_1))
+        assert(sock:sslhandshake(false))
+        assert(sock:send("route\npayload\n"))
+        ngx.print(assert(sock:receive("*a")))
+    }
+--- stream_response
+14
+route
+payload
+14
 --- no_error_log
 [error]

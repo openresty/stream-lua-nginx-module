@@ -11,6 +11,7 @@
 #include "ngx_stream_lua_common.h"
 
 
+void ngx_stream_lua_init_preread_phases(ngx_cycle_t *cycle);
 ngx_int_t ngx_stream_lua_preread_handler(ngx_stream_session_t *s);
 ngx_int_t ngx_stream_lua_preread_handler_inline(ngx_stream_lua_request_t *r);
 ngx_int_t ngx_stream_lua_preread_handler_file(ngx_stream_lua_request_t *r);

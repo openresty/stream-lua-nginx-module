@@ -374,6 +374,10 @@ is ignored and the raw request socket is always returned. Unlike ngx_http_lua,
 you can still call output API functions like `ngx.say`, `ngx.print`, and `ngx.flush`
 after acquiring the raw request socket via this function.
 
+When a preread handler finishes, subsequent stream handlers receive the
+bytes left unread by Lua, including bytes the TCP cosocket read ahead while
+looking for a newline or a `receiveuntil` delimiter.
+
 When the stream server is in UDP mode, reading from the downstream socket returned by the
 `ngx.req.socket` call will only return the content of a single packet. Therefore
 the reading call will never block and will return `nil, "no more data"` when all the

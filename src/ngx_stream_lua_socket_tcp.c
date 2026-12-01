@@ -2814,17 +2814,24 @@ ngx_stream_lua_socket_tcp_peek(lua_State *L)
     }
 
     u->length = (size_t) bytes;
+    size = c->buffer ? (size_t) ngx_buf_size(c->buffer) : 0;
 
-    if (c->buffer != NULL) {
-        size = c->buffer->last - c->buffer->pos;
-
-        if (size >= u->length) {
-            lua_pushlstring(L, (char *) c->buffer->pos, u->length);
-            return 1;
-        }
+    if (size >= u->length) {
+        lua_pushlstring(L, (char *) c->buffer->pos, u->length);
+        return 1;
     }
 
-    /* not enough data in the preread buffer */
+    if (ngx_stream_lua_preread_can_peek(r->session)) {
+        if (!u->preread_snapshot) {
+            /* The core appends a temporary MSG_PEEK copy after this prefix. */
+            u->preread_owned = size;
+            u->preread_snapshot = 1;
+        }
+
+    } else {
+        u->preread_snapshot = 0;
+
+    }
 
     coctx = ctx->cur_co_ctx;
 
@@ -3342,6 +3349,16 @@ ngx_stream_lua_socket_tcp_read(ngx_stream_lua_request_t *r,
 
     b = &u->buffer;
     read = 0;
+#if (NGX_STREAM_LUA_HAVE_PREREAD_PEEK)
+    if (u->preread_snapshot) {
+        /* Only the prefix present before the core's MSG_PEEK is owned. */
+        if (c->buffer && ngx_buf_size(c->buffer) > u->preread_owned) {
+            c->buffer->last = c->buffer->pos + u->preread_owned;
+        }
+
+        u->preread_snapshot = 0;
+    }
+#endif
 
     if (u->read_deadline_set
         && (ngx_msec_int_t) (u->read_deadline - ngx_current_msec) <= 0)
@@ -3445,6 +3462,13 @@ ngx_stream_lua_socket_tcp_read(ngx_stream_lua_request_t *r,
 
                 b->last = ngx_copy(b->last, r->connection->buffer->pos, size);
                 r->connection->buffer->pos += size;
+#if (NGX_STREAM_LUA_HAVE_PREREAD_PEEK)
+                if (r->preread_buf == r->connection->buffer
+                    && r->preread_buf->pos >= r->preread_last)
+                {
+                    r->preread_buf = NULL;
+                }
+#endif
                 continue;
             }
 
@@ -3510,6 +3534,9 @@ ngx_stream_lua_socket_tcp_read(ngx_stream_lua_request_t *r,
 
         b->last += n;
 
+        if (u->raw_downstream) {
+            r->session->received += n;
+        }
     }
 
 #if 1
@@ -3826,6 +3853,69 @@ ngx_stream_lua_socket_tcp_detach_pattern(
 }
 
 
+/* Return unread cosocket bytes before any input still held by the core. */
+ngx_int_t
+ngx_stream_lua_socket_handoff(ngx_stream_lua_request_t *r,
+    ngx_stream_lua_socket_tcp_upstream_t *u)
+{
+    size_t                       size, pending, capacity;
+    ngx_buf_t                   *b, *saved;
+    ngx_stream_core_srv_conf_t  *cscf;
+
+    if (u == NULL || !u->raw_downstream) {
+        return NGX_OK;
+    }
+
+#if (NGX_STREAM_LUA_HAVE_PREREAD_PEEK)
+    u->preread_snapshot = 0;
+#endif
+
+    b = r->connection->buffer;
+    size = (size_t) ngx_buf_size(&u->buffer);
+    if (size == 0 && (b == NULL || b->pos == b->start)) {
+        return NGX_OK;
+    }
+
+    pending = b ? (size_t) ngx_buf_size(b) : 0;
+    if (b && size + pending <= (size_t) (b->end - b->start)) {
+        /* The next preread handler appends at last. Reclaim the space
+         * consumed by Lua even if the cosocket has no read-ahead bytes. */
+        if (pending && b->pos != b->start + size) {
+            ngx_memmove(b->start + size, b->pos, pending);
+        }
+
+    } else {
+        cscf = ngx_stream_get_module_srv_conf(r->session,
+                                              ngx_stream_core_module);
+        capacity = ngx_max(cscf->preread_buffer_size, size + pending);
+        saved = ngx_create_temp_buf(r->pool, capacity);
+        if (saved == NULL) {
+            return NGX_ERROR;
+        }
+
+        if (pending) {
+            ngx_memcpy(saved->start + size, b->pos, pending);
+        }
+
+        b = saved;
+        r->connection->buffer = b;
+    }
+
+    if (size) {
+        ngx_memcpy(b->start, u->buffer.pos, size);
+    }
+
+    b->pos = b->start;
+    b->last = b->pos + size + pending;
+    u->buffer.last = u->buffer.pos;
+#if (NGX_STREAM_LUA_HAVE_PREREAD_PEEK)
+    r->preread_buf = b;
+    r->preread_last = b->last;
+#endif
+    return NGX_OK;
+}
+
+
 static int
 ngx_stream_lua_socket_tcp_receive_retval_handler(ngx_stream_lua_request_t *r,
     ngx_stream_lua_socket_tcp_upstream_t *u, lua_State *L)
@@ -3882,6 +3972,11 @@ ngx_stream_lua_socket_tcp_receive_retval_handler(ngx_stream_lua_request_t *r,
 
         if (u->ft_type & NGX_STREAM_LUA_SOCKET_FT_TIMEOUT) {
             u->no_close = 1;
+
+        } else if (u->peer.connection && !ctx->entered_content_phase
+                   && ngx_stream_lua_socket_handoff(r, u) != NGX_OK)
+        {
+            u->ft_type = NGX_STREAM_LUA_SOCKET_FT_NOMEM;
         }
 
         dd("u->bufs_in: %p", u->bufs_in);
@@ -4985,6 +5080,12 @@ ngx_stream_lua_socket_tcp_finalize_read_part(ngx_stream_lua_request_t *r,
     u->read_closed = 1;
 
     ctx = ngx_stream_lua_get_module_ctx(r, ngx_stream_lua_module);
+
+    if (ctx && !ctx->entered_content_phase && r->cleanup
+        && ngx_stream_lua_socket_handoff(r, u) != NGX_OK)
+    {
+        r->connection->error = 1;
+    }
 
     if (ctx && u->bufs_in) {
 

@@ -20,6 +20,7 @@
 
 #include "ngx_stream_lua_initworkerby.h"
 #include "ngx_stream_lua_util.h"
+#include "ngx_stream_lua_prereadby.h"
 
 #include "ngx_stream_lua_contentby.h"
 
@@ -89,6 +90,10 @@ ngx_stream_lua_init_worker(ngx_cycle_t *cycle)
         ngx_stream_lua_set_sa_restart(ngx_cycle->log);
     }
 #endif
+
+    if (lmcf->requires_preread) {
+        ngx_stream_lua_init_preread_phases(cycle);
+    }
 
     if (lmcf->init_worker_handler == NULL) {
         return NGX_OK;

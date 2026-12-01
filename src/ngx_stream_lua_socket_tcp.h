@@ -135,6 +135,7 @@ struct ngx_stream_lua_socket_tcp_upstream_s {
     ngx_chain_t                     *buf_in; /* last input data buffer */
     ngx_buf_t                        buffer; /* receive buffer */
 
+    off_t                            preread_owned;
     size_t                           length;
     size_t                           rest;
     size_t                           line_bytes;
@@ -170,12 +171,17 @@ struct ngx_stream_lua_socket_tcp_upstream_s {
     unsigned                         write_closed:1;
     unsigned                         conn_closed:1;
     unsigned                         read_consumed:1;
+    unsigned                         preread_snapshot:1;
     unsigned                         read_deadline_set:1;
 #if (NGX_STREAM_SSL)
     unsigned                         ssl_verify:1;
     unsigned                         ssl_session_reuse:1;
 #endif
 };
+
+
+ngx_int_t ngx_stream_lua_socket_handoff(ngx_stream_lua_request_t *r,
+    ngx_stream_lua_socket_tcp_upstream_t *u);
 
 
 typedef struct ngx_stream_lua_dfa_edge_s  ngx_stream_lua_dfa_edge_t;

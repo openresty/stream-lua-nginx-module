@@ -172,6 +172,47 @@ ngx_stream_lua_empty_handler(ngx_event_t *wev)
 }
 
 
+#if (NGX_STREAM_LUA_HAVE_PREREAD_PEEK)
+static ngx_uint_t
+ngx_stream_lua_has_pending_eof(void)
+{
+    if (!(ngx_event_flags & NGX_USE_CLEAR_EVENT)) {
+        return 0;
+    }
+
+#if (NGX_HAVE_KQUEUE)
+    if (ngx_event_flags & NGX_USE_KQUEUE_EVENT) {
+        return 1;
+    }
+#endif
+#if (NGX_HAVE_EPOLLRDHUP && nginx_version >= 1011000)
+    if ((ngx_event_flags & NGX_USE_EPOLL_EVENT) && ngx_use_epoll_rdhup) {
+        return 1;
+    }
+#endif
+
+    return 0;
+}
+#endif
+
+
+ngx_uint_t
+ngx_stream_lua_preread_can_peek(ngx_stream_session_t *s)
+{
+#if (NGX_STREAM_LUA_HAVE_PREREAD_PEEK)
+#if (NGX_STREAM_SSL)
+    if (s->connection->ssl) {
+        return 0;
+    }
+#endif
+
+    return ngx_stream_lua_has_pending_eof();
+#else
+    return 0;
+#endif
+}
+
+
 void
 ngx_stream_lua_block_reading(ngx_stream_lua_request_t *r)
 {

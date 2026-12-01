@@ -378,6 +378,21 @@ ngx_feature_test='setsockopt(1, SOL_SOCKET, SO_PASSCRED, NULL, 0);'
 
 # ----------------------------------------
 
+# The stream core's preread peek is private. freenginx uses a consuming
+# read at version numbers where mainline nginx uses MSG_PEEK.
+have=NGX_STREAM_LUA_HAVE_PREREAD_PEEK
+if [ -f src/stream/ngx_stream_core_module.c ]; then
+    if grep -q 'ngx_stream_preread_peek(' src/stream/ngx_stream_core_module.c; then
+        . auto/have
+    fi
+elif ! grep -q '"freenginx' src/core/nginx.h; then
+    # Header-only nginx development packages omit the core implementation.
+    value='(nginx_version >= 1025005)'
+    . auto/define
+fi
+
+# ----------------------------------------
+
 ngx_feature="SA_RESTART"
 ngx_feature_libs=
 ngx_feature_name="NGX_STREAM_LUA_HAVE_SA_RESTART"
