@@ -18,7 +18,7 @@ our $StapScript = $t::StapThread::StapScript;
 
 repeat_each(2);
 
-plan tests => repeat_each() * (blocks() * 4 + 13);
+plan tests => repeat_each() * (blocks() * 4 + 15);
 
 $ENV{TEST_NGINX_RESOLVER} ||= '8.8.8.8';
 $ENV{TEST_NGINX_MEMCACHED_PORT} ||= '11211';
@@ -493,6 +493,9 @@ receive stream response error: timeout
             end
         end
     }
+    log_by_lua_block {
+        ngx.log(ngx.INFO, "session finalized after say detected abort")
+    }
 --- wait: 0.2
 --- timeout: 0.1
 --- abort
@@ -503,6 +506,7 @@ receive stream response error: timeout
 [alert]
 --- error_log
 say detected client abort
+session finalized after say detected abort
 
 
 
@@ -528,6 +532,9 @@ say detected client abort
             end
         end
     }
+    log_by_lua_block {
+        ngx.log(ngx.INFO, "session finalized after print detected abort")
+    }
 --- wait: 0.2
 --- timeout: 0.1
 --- abort
@@ -538,6 +545,7 @@ receive stream response error: timeout
 [alert]
 --- error_log
 print detected client abort
+session finalized after print detected abort
 
 
 

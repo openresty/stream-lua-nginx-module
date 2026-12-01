@@ -4,7 +4,7 @@ use Test::Nginx::Socket::Lua::Stream;
 
 repeat_each(2);
 
-plan tests => repeat_each() * (blocks() * 4 + 25);
+plan tests => repeat_each() * (blocks() * 4 + 26);
 
 #log_level 'warn';
 log_level 'debug';
@@ -159,6 +159,10 @@ unexpected handshake success
         ssl_certificate ../../cert/test.crt;
         ssl_certificate_key ../../cert/test.key;
 
+        log_by_lua_block {
+            ngx.log(ngx.INFO, "TLS session finalized")
+        }
+
         content_by_lua_block {
             local sock = assert(ngx.req.socket(true))
             sock:settimeout(3000)
@@ -252,6 +256,7 @@ calling serversslhandshake
 handshake success, protocol: TLS
 attempting read after handshake
 read failed (expected): closed
+TLS session finalized
 
 --- no_error_log
 [alert]
@@ -297,6 +302,7 @@ handshake failed:
             if line then
                 ngx.log(ngx.INFO, "received line, sending response")
                 sock:send(line:upper() .. "\n")
+                ngx.say("done")
             else
                 ngx.log(ngx.WARN, "failed to receive: ", err)
             end
@@ -329,6 +335,7 @@ handshake failed:
         sock:send("hello\n")
         local line, err = sock:receive()
         ngx.say("response: ", line)
+        ngx.say("final: ", assert(sock:receive()))
 
         sock:close()
     }
@@ -337,6 +344,7 @@ handshake failed:
 connected: 1
 client handshake: success
 response: HELLO
+final: done
 
 --- error_log
 calling first serversslhandshake

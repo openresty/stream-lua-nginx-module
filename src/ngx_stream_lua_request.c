@@ -715,7 +715,7 @@ ngx_stream_lua_finalize_real_request(ngx_stream_lua_request_t *r, ngx_int_t rc)
         rc = NGX_STREAM_OK;
     }
 
-    if (r->connection->buffered
+    if (r->connection->buffered && !r->connection->error
         && r->write_event_handler != ngx_stream_lua_writer)
     {
         r->finalize_rc = rc;
@@ -813,7 +813,7 @@ ngx_stream_lua_set_write_handler(ngx_stream_lua_request_t *r)
     ngx_event_t                 *wev;
     ngx_stream_lua_srv_conf_t   *lscf;
 
-    r->read_event_handler = ngx_stream_lua_request_empty_handler;
+    r->read_event_handler = ngx_stream_lua_block_reading;
     r->write_event_handler = ngx_stream_lua_writer;
 
     wev = r->connection->write;
@@ -829,6 +829,11 @@ ngx_stream_lua_set_write_handler(ngx_stream_lua_request_t *r)
 
     if (ngx_handle_write_event(wev, lscf->send_lowat) != NGX_OK) {
         return NGX_ERROR;
+    }
+
+    /* TLS can have buffered output while the socket is already writable. */
+    if (wev->ready) {
+        ngx_post_event(wev, &ngx_posted_events);
     }
 
     return NGX_OK;

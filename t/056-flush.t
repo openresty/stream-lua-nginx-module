@@ -13,7 +13,7 @@ use Test::Nginx::Socket::Lua::Stream;
 
 repeat_each(2);
 
-plan tests => repeat_each() * 15;
+plan tests => repeat_each() * 18;
 
 #no_diff();
 no_long_string();
@@ -231,5 +231,32 @@ qr/lua flush requires waiting: buffered 0x[0-9a-f]+, delayed:1/,
 --- stream_response
 preread
 content
+--- no_error_log
+[error]
+
+
+
+=== TEST 8: drain the final response after a TCP half-close
+--- stream_config
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        content_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            assert(sock:receive("*a") == "request")
+            assert(ngx.print(string.rep("reply", 100)))
+        }
+    }
+--- stream_server_config
+    content_by_lua_block {
+        local sock = assert(ngx.socket.connect("127.0.0.1",
+                                               $TEST_NGINX_RAND_PORT_1))
+        assert(sock:send("request"))
+        assert(sock:shutdown("send"))
+        local reply = assert(sock:receive("*a"))
+        assert(reply == string.rep("reply", 100))
+        ngx.say(#reply)
+    }
+--- stream_response
+500
 --- no_error_log
 [error]
