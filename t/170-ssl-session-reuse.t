@@ -17,7 +17,6 @@ if ($openssl_version =~ m/\bBoringSSL\b/) {
 
 $ENV{TEST_NGINX_HTML_DIR} ||= html_dir();
 $ENV{TEST_NGINX_MEMCACHED_PORT} ||= 11211;
-$ENV{TEST_NGINX_RESOLVER} ||= '8.8.8.8';
 $ENV{TEST_NGINX_CERT_DIR} ||= dirname(realpath(abs_path(__FILE__)));
 
 #log_level 'warn';
@@ -26,33 +25,24 @@ log_level 'debug';
 no_long_string();
 #no_diff();
 
-sub read_file {
-    my $infile = shift;
-    open my $in, $infile
-        or die "cannot open $infile for reading: $!";
-    my $cert = do { local $/; <$in> };
-    close $in;
-    $cert;
-}
-
-our $DSTRootCertificate = read_file("t/cert/root-ca.crt");
-our $GoogleRootCertificate = read_file("t/cert/google.crt");
-our $TestCertificate = read_file("t/cert/test.crt");
-our $TestCertificateKey = read_file("t/cert/test.key");
-our $TestCRL = read_file("t/cert/test.crl");
-
 run_tests();
 
 __DATA__
 
-=== TEST 1: www.google.com
+=== TEST 1: retrieve the TLS session after reading an HTTPS response
+--- http_config
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 ssl;
+        ssl_certificate "$TEST_NGINX_CERT_DIR/cert/test.crt";
+        ssl_certificate_key "$TEST_NGINX_CERT_DIR/cert/test.key";
+        location / { return 200 "ok"; }
+    }
 --- stream_server_config
-    resolver $TEST_NGINX_RESOLVER ipv6=off;
     content_by_lua_block {
             do
                 local sock = ngx.socket.tcp()
                 sock:settimeout(2000)
-                local ok, err = sock:connect("www.google.com", 443)
+                local ok, err = sock:connect("127.0.0.1", $TEST_NGINX_RAND_PORT_1)
                 if not ok then
                     ngx.say("failed to connect: ", err)
                     return
@@ -68,7 +58,7 @@ __DATA__
 
                 ngx.say("ssl handshake: ", type(sess))
 
-                local req = "GET / HTTP/1.1\r\nHost: www.google.com\r\nConnection: close\r\n\r\n"
+                local req = "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
                 local bytes, err = sock:send(req)
                 if not bytes then
                     ngx.say("failed to send http request: ", err)
@@ -93,16 +83,13 @@ __DATA__
             end  -- do
             collectgarbage()
     }
---- config
-    server_tokens off;
---- stream_response_like chop
-\Aconnected: 1
+--- stream_response
+connected: 1
 ssl handshake: userdata
-sent http request: 59 bytes.
-received: HTTP/1.1 (?:200 OK|302 Found)
+sent http request: 54 bytes.
+received: HTTP/1.1 200 OK
 ssl session: userdata
 close: 1 nil
-\z
 --- timeout: 5
 
 
@@ -111,8 +98,8 @@ close: 1 nil
 --- stream_config
     server {
         listen $TEST_NGINX_RAND_PORT_1 ssl;
-        ssl_certificate ../html/test.crt;
-        ssl_certificate_key ../html/test.key;
+        ssl_certificate "$TEST_NGINX_CERT_DIR/cert/test.crt";
+        ssl_certificate_key "$TEST_NGINX_CERT_DIR/cert/test.key";
 
         content_by_lua_block {
             local sock = assert(ngx.req.socket(true))
@@ -187,9 +174,3 @@ received: pong
 ssl session: userdata
 close: 1 nil
 /
-
---- user_files eval
-">>> test.key
-$::TestCertificateKey
->>> test.crt
-$::TestCertificate"
