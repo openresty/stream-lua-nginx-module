@@ -12,6 +12,7 @@
 #include "ngx_stream_lua_request.h"
 #include "ngx_stream_lua_util.h"
 #include "ngx_stream_lua_contentby.h"
+#include "ngx_stream_lua_prereadby.h"
 #if (NGX_STREAM_LUA_HAVE_POLL)
 #include <poll.h>
 #endif
@@ -393,14 +394,9 @@ ngx_stream_lua_preread_can_peek(ngx_stream_session_t *s)
 static ngx_uint_t
 ngx_stream_lua_preread_needs_peek(ngx_stream_session_t *s)
 {
-    ngx_stream_phase_handler_t   *ph;
-    ngx_stream_core_main_conf_t  *cmcf;
-
     /* The core can discard the buffer after a subsequent preread handler
      * peeks. Leave its input in the socket in that case. */
-    cmcf = ngx_stream_get_module_main_conf(s, ngx_stream_core_module);
-    ph = &cmcf->phase_engine.handlers[s->phase_handler];
-    return (ngx_uint_t) (s->phase_handler + 1) < ph->next
+    return ngx_stream_lua_has_next_preread(s)
            && ngx_stream_lua_preread_can_peek(s);
 }
 
@@ -544,7 +540,6 @@ ngx_stream_lua_check_closed_socket(ngx_stream_lua_request_t *r)
     ngx_connection_t            *c;
     ngx_stream_lua_ctx_t        *ctx;
     ngx_stream_core_srv_conf_t  *cscf;
-    ngx_stream_lua_srv_conf_t   *lscf;
 
     c = r->connection;
     ctx = ngx_stream_lua_get_module_ctx(r, ngx_stream_lua_module);
@@ -557,8 +552,7 @@ ngx_stream_lua_check_closed_socket(ngx_stream_lua_request_t *r)
 #endif
 
     /* pass transfers the connection with an empty core preread buffer. */
-    lscf = ngx_stream_lua_get_module_srv_conf(r, ngx_stream_lua_module);
-    if (!ctx->entered_content_phase && lscf->pass_connection) {
+    if (!ctx->entered_content_phase && r->preread_may_pass) {
         read_input = 0;
     }
 

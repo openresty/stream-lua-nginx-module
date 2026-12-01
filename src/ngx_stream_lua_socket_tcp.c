@@ -2872,7 +2872,7 @@ ngx_stream_lua_socket_tcp_peek(lua_State *L)
     } else {
         u->preread_snapshot = 0;
 
-        if (u->conf->pass_connection
+        if (r->preread_may_pass
             && ngx_stream_lua_limit_pass_peek(r, u) != NGX_OK)
         {
             return luaL_error(L, "no memory");
@@ -3642,7 +3642,7 @@ ngx_stream_lua_socket_tcp_read(ngx_stream_lua_request_t *r,
         ngx_log_debug1(NGX_LOG_DEBUG_STREAM, r->connection->log, 0,
                        "stream lua tcp socket try to recv data %uz", size);
 
-        if (u->raw_downstream && u->conf->pass_connection) {
+        if (u->raw_downstream && r->preread_may_pass) {
             size = ngx_stream_lua_pass_read_size(u, b->last, size);
         }
 

@@ -623,3 +623,121 @@ abcdef
 router bytes received: 7
 --- no_error_log
 [error]
+
+
+
+=== TEST 12: preserve the ClientHello for an SNI-selected pass server
+--- stream_config
+    preread_by_lua_no_postpone on;
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 default_server;
+        ssl_preread on;
+        preread_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            assert(sock:peek(1) == "r")
+            local peek_bytes = ngx.var.bytes_received
+            assert(sock:receive() == "route")
+            ngx.say(peek_bytes, " ", ngx.var.bytes_received)
+            return ngx.exit(ngx.DECLINED)
+        }
+        return fallback;
+    }
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        server_name route.example;
+        pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+    }
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+        content_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            local header = assert(sock:receive(5))
+            local len = header:byte(4) * 256 + header:byte(5)
+            ngx.print(header, assert(sock:receive(len)))
+        }
+    }
+--- stream_server_config
+    content_by_lua_block {
+        -- All vectors in this TLS ClientHello fit in one length byte.
+        local function vector(data)
+            return string.char(0, #data) .. data
+        end
+        local name = "\0" .. vector("route.example")
+        local sni = "\0\0" .. vector(vector(name))
+        local body = "\3\3" .. string.rep("r", 32) .. "\0\0\2\0\47\1\0" .. vector(sni)
+        local hello = "\22\3\1" .. vector("\1\0" .. vector(body))
+
+        for _, split in ipairs({ false, true }) do
+            local sock = assert(ngx.socket.connect("127.0.0.1", $TEST_NGINX_RAND_PORT_1))
+            assert(sock:send(split and "route\n" or "route\n" .. hello))
+            local counts = assert(sock:receive())
+            if split then
+                assert(sock:send(hello))
+            end
+
+            if counts == "0 6" then
+                assert(sock:receive(#hello) == hello)
+            else
+                -- Consuming ssl_preread leaves the ClientHello in the core buffer.
+                assert(counts == "1 6", counts)
+                local reply, err = sock:receive(1)
+                assert(not reply and err == "closed", err)
+            end
+
+            ngx.say("ok")
+        end
+    }
+--- stream_response
+ok
+ok
+--- no_error_log
+[alert]
+[crit]
+--- skip_nginx: 4: < 1.25.5: stream pass module unavailable
+--- skip_eval: 4: $::NoStreamPass
+
+
+
+=== TEST 13: bound preread only on the listen address shared with pass
+--- stream_config
+    preread_by_lua_no_postpone on;
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 default_server;
+        listen 0.0.0.0:$TEST_NGINX_RAND_PORT_1 default_server;
+        preread_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            assert(sock:receive() == "route")
+            local bytes = ngx.var.bytes_received
+            assert(sock:receive() == "payload")
+            ngx.say(bytes)
+            return ngx.exit(200)
+        }
+        return fallback;
+    }
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        server_name pass.example;
+        pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+    }
+    server {
+        listen 0.0.0.0:$TEST_NGINX_RAND_PORT_1;
+        server_name plain.example;
+        return plain;
+    }
+--- stream_server_config
+    content_by_lua_block {
+        for _, host in ipairs({ "127.0.0.1", "127.0.0.2" }) do
+            local sock = assert(ngx.socket.connect(host, $TEST_NGINX_RAND_PORT_1))
+            assert(sock:send("route\npayload\n"))
+            ngx.say(assert(sock:receive()))
+            assert(sock:close())
+        end
+    }
+--- stream_response
+6
+14
+--- no_error_log
+[error]
+[alert]
+--- skip_nginx: 4: < 1.25.5: stream pass module unavailable
+--- skip_eval: 4: $::NoStreamPass

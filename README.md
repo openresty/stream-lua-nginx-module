@@ -383,6 +383,19 @@ With `pass`, Lua can consume a routing line or a complete
 delimiter-terminated header and pass the following payload to the destination
 listener, even when both arrive in one write.
 
+nginx requires an empty core preread buffer at handoff. To strip a routing
+prefix before `ssl_preread` selects a virtual server by SNI, set
+`preread_by_lua_no_postpone on` in the `stream` block. Lua leaves the
+following ClientHello on the socket when a virtual server on that address uses
+`pass`, even if the default server uses another content handler.
+
+This SNI handoff requires a backend where nginx can inspect the ClientHello
+with `MSG_PEEK`. On a consuming backend such as `poll`, a later
+`ssl_preread` handler reads the ClientHello into the core buffer and
+`pass` rejects the connection. On those backends, configure `pass` in
+the server running Lua. Have Lua choose the destination from the routing
+prefix, then call `ngx.exit(ngx.OK)` to skip the remaining preread handlers.
+
 The router can `peek` at the routing prefix before reading it. On TLS and
 other connections where the core buffers the peeked bytes, consume that prefix
 before handoff. A size-limited `receiveuntil` iterator can retain a partial

@@ -136,6 +136,65 @@ ngx_stream_lua_init_preread_phases(ngx_cycle_t *cycle)
 }
 
 
+static ngx_uint_t
+ngx_stream_lua_preread_may_pass(ngx_stream_session_t *s,
+    ngx_stream_lua_srv_conf_t *lscf)
+{
+#if (nginx_version >= 1025005 && !(freenginx))
+    socklen_t                    socklen;
+    ngx_uint_t                   i;
+    ngx_addr_t                  *addrs;
+    struct sockaddr             *sa;
+    ngx_connection_t            *c;
+    ngx_stream_port_t           *port;
+    ngx_stream_virtual_names_t  *wildcard;
+
+    if (lscf->pass_connection || lscf->pass_addrs == NULL
+        || s->virtual_names == NULL || !ngx_stream_lua_has_next_preread(s))
+    {
+        return lscf->pass_connection;
+    }
+
+    c = s->connection;
+    sa = c->listening->sockaddr;
+    socklen = c->listening->socklen;
+    port = c->listening->servers;
+
+    if (port->naddrs > 1) {
+        /* One wildcard socket also accepts for implicit exact addresses.
+         * The core selected a distinct name table for each address. */
+        i = port->naddrs - 1;
+#if (NGX_HAVE_INET6)
+        if (sa->sa_family == AF_INET6) {
+            wildcard = ((ngx_stream_in6_addr_t *) port->addrs)[i]
+                       .conf.virtual_names;
+        } else
+#endif
+        {
+            wildcard = ((ngx_stream_in_addr_t *) port->addrs)[i]
+                       .conf.virtual_names;
+        }
+
+        if (s->virtual_names != wildcard) {
+            sa = c->local_sockaddr;
+            socklen = c->local_socklen;
+        }
+    }
+
+    addrs = lscf->pass_addrs->elts;
+    for (i = 0; i < lscf->pass_addrs->nelts; i++) {
+        if (ngx_cmp_sockaddr(sa, socklen, addrs[i].sockaddr,
+                             addrs[i].socklen, 1) == NGX_OK)
+        {
+            return 1;
+        }
+    }
+#endif
+
+    return lscf->pass_connection;
+}
+
+
 ngx_int_t
 ngx_stream_lua_preread_handler(ngx_stream_session_t *s)
 {
@@ -225,6 +284,8 @@ ngx_stream_lua_preread_handler(ngx_stream_session_t *s)
 
     r->connection->read->handler = ngx_stream_lua_request_handler;
     r->connection->write->handler = ngx_stream_lua_request_handler;
+
+    r->preread_may_pass = ngx_stream_lua_preread_may_pass(s, lscf);
 
     dd("calling preread handler");
     rc = lscf->preread_handler(r);

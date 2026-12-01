@@ -599,7 +599,56 @@ ngx_module_t ngx_stream_lua_module = {
 
 
 #if (nginx_version >= 1025005)
-static void
+#if !(freenginx)
+static ngx_int_t
+ngx_stream_lua_add_pass_addrs(ngx_pool_t *pool, ngx_stream_conf_addr_t *addr)
+{
+    ngx_uint_t                    n;
+    ngx_addr_t                   *listen;
+    ngx_stream_core_srv_conf_t  **servers;
+    ngx_stream_lua_srv_conf_t    *lscf;
+
+    servers = addr->servers.elts;
+    for (n = 0; n < addr->servers.nelts; n++) {
+        lscf = servers[n]->ctx->srv_conf[ngx_stream_lua_module.ctx_index];
+        if (lscf->pass_connection) {
+            break;
+        }
+    }
+
+    if (n == addr->servers.nelts) {
+        return NGX_OK;
+    }
+
+    /* A later SNI lookup can select the pass server on this address. */
+    for (n = 0; n < addr->servers.nelts; n++) {
+        lscf = servers[n]->ctx->srv_conf[ngx_stream_lua_module.ctx_index];
+        if (lscf->pass_connection || lscf->preread_handler == NULL) {
+            continue;
+        }
+
+        if (lscf->pass_addrs == NULL) {
+            lscf->pass_addrs = ngx_array_create(pool, 1, sizeof(ngx_addr_t));
+            if (lscf->pass_addrs == NULL) {
+                return NGX_ERROR;
+            }
+        }
+
+        listen = ngx_array_push(lscf->pass_addrs);
+        if (listen == NULL) {
+            return NGX_ERROR;
+        }
+
+        listen->sockaddr = addr->opt.sockaddr;
+        listen->socklen = addr->opt.socklen;
+    }
+
+    return NGX_OK;
+}
+#endif
+
+
+static ngx_int_t
 ngx_stream_lua_init_pass_servers(ngx_cycle_t *cycle,
     ngx_stream_core_main_conf_t *cmcf)
 {
@@ -607,6 +656,12 @@ ngx_stream_lua_init_pass_servers(ngx_cycle_t *cycle,
     ngx_module_t                 *module;
     ngx_stream_core_srv_conf_t  **servers;
     ngx_stream_lua_srv_conf_t    *lscf;
+
+#if !(freenginx)
+    ngx_uint_t                    p;
+    ngx_stream_conf_addr_t       *addrs;
+    ngx_stream_conf_port_t       *ports;
+#endif
 
     /* ngx_stream_pass_module has no public header. A configured static
      * or variable destination occupies one of these two fields. */
@@ -631,8 +686,32 @@ ngx_stream_lua_init_pass_servers(ngx_cycle_t *cycle,
             lscf->pass_connection = (pass.addr || pass.addr_value);
         }
 
+#if !(freenginx)
+        if (cmcf->ports == NULL) {
+            return NGX_OK;
+        }
+
+        ports = cmcf->ports->elts;
+        for (p = 0; p < cmcf->ports->nelts; p++) {
+            if (ports[p].type != SOCK_STREAM) {
+                continue;
+            }
+
+            addrs = ports[p].addrs.elts;
+            for (n = 0; n < ports[p].addrs.nelts; n++) {
+                if (addrs[n].servers.nelts > 1
+                    && ngx_stream_lua_add_pass_addrs(cycle->pool, &addrs[n])
+                       != NGX_OK)
+                {
+                    return NGX_ERROR;
+                }
+            }
+        }
+#endif
         break;
     }
+
+    return NGX_OK;
 }
 #endif
 
@@ -662,7 +741,9 @@ ngx_stream_lua_init(ngx_conf_t *cf)
 
     if (lmcf->requires_preread) {
 #if (nginx_version >= 1025005)
-        ngx_stream_lua_init_pass_servers(cf->cycle, cmcf);
+        if (ngx_stream_lua_init_pass_servers(cf->cycle, cmcf) != NGX_OK) {
+            return NGX_ERROR;
+        }
 #endif
 
         h = ngx_array_push(&cmcf->phases[NGX_STREAM_PREREAD_PHASE].handlers);

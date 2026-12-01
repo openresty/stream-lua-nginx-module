@@ -48,6 +48,7 @@ ngx_stream_lua_content_by_chunk(lua_State *L, ngx_stream_lua_request_t *r)
     ngx_stream_lua_reset_ctx(r, L, ctx);
 
     ctx->entered_content_phase = 1;
+    r->preread_may_pass = 0;
 
     /*  {{{ new coroutine to handle request */
     co = ngx_stream_lua_new_thread(r, L, &co_ref);

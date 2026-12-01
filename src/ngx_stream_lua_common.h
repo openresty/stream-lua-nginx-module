@@ -341,6 +341,9 @@ struct ngx_stream_lua_srv_conf_s {
     ngx_flag_t                       log_socket_errors;
     ngx_flag_t                       check_client_abort;
     unsigned                         pass_connection:1;
+#if (nginx_version >= 1025005 && !(freenginx))
+    ngx_array_t                     *pass_addrs; /* ngx_addr_t */
+#endif
 
 
     struct {
