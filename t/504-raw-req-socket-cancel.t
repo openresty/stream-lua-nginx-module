@@ -774,6 +774,16 @@ ok
         include ../html/abort-proxy.conf;
     }
     server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_4 ssl default_server;
+        server_name ~^[a-z]+[.]example$;
+        pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+    }
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_4 ssl;
+        server_name *.example;
+        include ../html/abort-proxy.conf;
+    }
+    server {
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
         ssl_preread off;
         content_by_lua_block {
@@ -787,7 +797,10 @@ ok
         local ffi = require "ffi"
         ffi.cdef "int SSL_shutdown(void *ssl);"
 
-        for _, port in ipairs({ $TEST_NGINX_RAND_PORT_1, $TEST_NGINX_RAND_PORT_3 }) do
+        local ports = {
+            $TEST_NGINX_RAND_PORT_1, $TEST_NGINX_RAND_PORT_3, $TEST_NGINX_RAND_PORT_4,
+        }
+        for _, port in ipairs(ports) do
             local sock = assert(ngx.socket.connect("127.0.0.1", port))
             assert(sock:sslhandshake(false, "route.example"))
             assert(sock:receive() == "ready")
@@ -812,6 +825,7 @@ preread_by_lua_block {
 proxy_half_close on;
 proxy_pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
 --- stream_response
+payload
 payload
 payload
 --- no_error_log

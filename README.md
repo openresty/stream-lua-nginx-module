@@ -415,8 +415,11 @@ was registered. Input arriving after cancellation in the preread phase
 remains available to subsequent stream handlers. Once the preread buffer is
 full, the monitor leaves further input on the connection. A TLS
 `close_notify` can then remain unread until the next handler reads from the
-connection. With the nginx `pass` directive, the monitor leaves incoming
-application data on the connection for the destination listener. In the
+connection. When the current server uses `pass`, the monitor leaves
+application data on the connection for the destination listener. When a
+sibling uses `pass`, the monitor follows the core's preread behavior. On
+a TLS-terminated proxy it can buffer application data and observe the
+following `close_notify` while preserving those bytes for the proxy. In the
 content phase, the monitor discards input arriving after cancellation.
 
 After a successful TLS receive, the monitor can process a subsequent

@@ -540,6 +540,7 @@ ngx_stream_lua_check_closed_socket(ngx_stream_lua_request_t *r)
     ngx_connection_t            *c;
     ngx_stream_lua_ctx_t        *ctx;
     ngx_stream_core_srv_conf_t  *cscf;
+    ngx_stream_lua_srv_conf_t   *lscf;
 
     c = r->connection;
     ctx = ngx_stream_lua_get_module_ctx(r, ngx_stream_lua_module);
@@ -551,8 +552,10 @@ ngx_stream_lua_check_closed_socket(ngx_stream_lua_request_t *r)
     }
 #endif
 
-    /* pass transfers the connection with an empty core preread buffer. */
-    if (!ctx->entered_content_phase && r->preread_may_pass) {
+    /* A direct pass needs an empty buffer. For SNI routing, follow the
+     * core's peek or buffer decision just as the next preread handler will. */
+    lscf = ngx_stream_lua_get_module_srv_conf(r, ngx_stream_lua_module);
+    if (!ctx->entered_content_phase && lscf->pass_connection) {
         read_input = 0;
     }
 
