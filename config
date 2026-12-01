@@ -391,6 +391,34 @@ elif ! grep -q '"freenginx' src/core/nginx.h; then
     . auto/define
 fi
 
+if [ "$NGX_PLATFORM" != win32 ]; then
+    ngx_feature="poll() for downstream socket hangups"
+    ngx_feature_name=NGX_STREAM_LUA_HAVE_POLL
+    ngx_feature_run=no
+    ngx_feature_incs="#include <poll.h>"
+    ngx_feature_path=
+    ngx_feature_libs=
+    ngx_feature_test='struct pollfd pfd = { -1, 0, 0 };
+                      (void) poll(&pfd, 1, 0);'
+    . auto/feature
+fi
+
+# Older libc headers may omit POLLRDHUP. Read the target Linux ABI value
+# separately because the libc and kernel poll headers both define pollfd.
+case "$NGX_PLATFORM" in
+    Linux:*)
+        ngx_feature="POLLRDHUP in Linux kernel headers"
+        ngx_feature_name=NGX_STREAM_LUA_KERNEL_POLLRDHUP
+        ngx_feature_run=value
+        ngx_feature_incs="#include <asm/poll.h>
+                          #include <stdio.h>"
+        ngx_feature_path=
+        ngx_feature_libs=
+        ngx_feature_test='printf("%d", POLLRDHUP);'
+        . auto/feature
+    ;;
+esac
+
 # ----------------------------------------
 
 ngx_feature="SA_RESTART"

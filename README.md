@@ -378,6 +378,24 @@ When a preread handler finishes, subsequent stream handlers receive the
 bytes left unread by Lua, including bytes the TCP cosocket read ahead while
 looking for a newline or a `receiveuntil` delimiter.
 
+Canceling a light thread with a pending TCP request socket operation closes the
+Lua socket. If another thread is waiting on the same socket, its operation
+returns `nil, "closed"`. A pending receive also returns its partial input,
+including any unmatched prefix of a `receiveuntil` delimiter.
+
+With `lua_check_client_abort on`, a subsequent disconnect invokes the
+`ngx.on_abort` callback or stops the session's light threads if no callback
+was registered. Input arriving after cancellation in the preread phase
+remains available to subsequent stream handlers. Once the preread buffer is
+full, the monitor leaves further input on the connection. A TLS
+`close_notify` can then remain unread until the next handler reads from the
+connection. In the content phase, the monitor discards input arriving after cancellation.
+
+After a successful TLS receive, the monitor can process a subsequent
+`close_notify` while TCP remains open. Application data preceding the alert
+stays available to the next socket read. The monitor can observe the alert
+once the reader has consumed those TLS records.
+
 When the stream server is in UDP mode, reading from the downstream socket returned by the
 `ngx.req.socket` call will only return the content of a single packet. Therefore
 the reading call will never block and will return `nil, "no more data"` when all the

@@ -3916,6 +3916,19 @@ ngx_stream_lua_socket_handoff(ngx_stream_lua_request_t *r,
 }
 
 
+static ngx_inline ngx_uint_t
+ngx_stream_lua_epoll_needs_eof_probe(void)
+{
+#if (NGX_HAVE_EPOLLRDHUP && nginx_version >= 1011000)
+    if (ngx_use_epoll_rdhup) {
+        return 0;
+    }
+#endif
+
+    return ngx_event_flags & NGX_USE_EPOLL_EVENT;
+}
+
+
 static int
 ngx_stream_lua_socket_tcp_receive_retval_handler(ngx_stream_lua_request_t *r,
     ngx_stream_lua_socket_tcp_upstream_t *u, lua_State *L)
@@ -3959,6 +3972,36 @@ ngx_stream_lua_socket_tcp_receive_retval_handler(ngx_stream_lua_request_t *r,
                     lua_pushliteral(L, "failed to add event");
                     return 2;
                 }
+            }
+
+#if (NGX_STREAM_SSL)
+            /* ngx_ssl_recv() can return the final bytes and cache EOF. */
+            if (r->connection->ssl && r->connection->ssl->handshaked) {
+                r->monitor_tls_read = 1;
+                if (r->connection->ssl->last == NGX_DONE) {
+                    ev->eof = 1;
+                }
+
+                if (ev->ready) {
+                    ngx_post_event(ev, &ngx_posted_events);
+                }
+            }
+#endif
+
+            /* Resume monitoring after the cosocket stops reading. */
+            if (u->peer.connection && u->ft_type
+                && !(u->ft_type & NGX_STREAM_LUA_SOCKET_FT_TIMEOUT))
+            {
+                r->downstream_read_closed = 1;
+            }
+
+            /* Without EPOLLRDHUP, the final bytes and FIN can share a
+             * read edge without setting pending_eof. */
+            if (r->downstream_read_closed || ev->pending_eof || ev->eof
+                || (u->ft_type & NGX_STREAM_LUA_SOCKET_FT_CLIENTABORT)
+                || ngx_stream_lua_epoll_needs_eof_probe())
+            {
+                ngx_post_event(ev, &ngx_posted_events);
             }
 
         } else {
@@ -4965,9 +5008,14 @@ ngx_stream_lua_socket_tcp_unlink_raw_downstream(
 
     ctx = ngx_stream_lua_get_module_ctx(r, ngx_stream_lua_module);
 
-    if (ctx && ctx->downstream == u) {
-        ctx->downstream = NULL;
+    if (ctx == NULL || ctx->downstream != u) {
+        return;
+    }
+
+    ctx->downstream = NULL;
+    if (ctx->peek_needs_more_data) {
         ctx->peek_needs_more_data = 0;
+        r->connection->read->handler = ngx_stream_lua_request_handler;
 
         if (ctx->resume_handler == ngx_stream_lua_socket_tcp_peek_resume) {
             ctx->resume_handler = ngx_stream_lua_wev_handler;
@@ -5035,8 +5083,14 @@ ngx_stream_lua_socket_tcp_detach_raw_downstream(
     }
 
     ngx_stream_lua_socket_tcp_unlink_raw_downstream(r, u);
-    ngx_stream_lua_socket_tcp_clear_waiter(u->read_co_ctx, u);
-    ngx_stream_lua_socket_tcp_clear_waiter(u->write_co_ctx, u);
+    if (u->read_waiting) {
+        ngx_stream_lua_socket_tcp_clear_waiter(u->read_co_ctx, u);
+    }
+
+    if (u->conn_waiting || u->write_waiting) {
+        ngx_stream_lua_socket_tcp_clear_waiter(u->write_co_ctx, u);
+    }
+
     u->read_co_ctx = NULL;
     u->write_co_ctx = NULL;
 
@@ -7602,8 +7656,13 @@ ngx_stream_lua_coctx_cleanup(void *data)
         return;
     }
 
+    r = u->request;
+
+    if (u->raw_downstream && u->peer.connection) {
+        ngx_stream_lua_cancel_req_socket(r);
+    }
+
     if (u->raw_downstream && u->read_waiting && u->write_waiting) {
-        r = u->request;
 
         /* Keep the surviving operation's return handler and partial input.
          * Resume it after the current Lua call or discard it at teardown. */
@@ -7634,8 +7693,7 @@ ngx_stream_lua_coctx_cleanup(void *data)
         return;
     }
 
-    ngx_stream_lua_socket_tcp_finalize(u->request, u);
-    ngx_stream_lua_socket_tcp_detach_raw_downstream(u->request, u);
+    ngx_stream_lua_socket_tcp_cleanup(u);
 }
 
 

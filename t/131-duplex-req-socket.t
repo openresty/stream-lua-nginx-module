@@ -256,3 +256,25 @@ xab
 --- log_stream_response
 --- stream_response_like chomp
 ^received \d+ bytes of response data\.$
+
+
+
+=== TEST 7: canceling the writer wakes a pending preread peek
+--- stream_server_config
+    preread_by_lua_block {
+        local sock = assert(ngx.req.socket())
+        local reader = ngx.thread.spawn(function() return sock:peek(2) end)
+        -- The client may already have received a prefix of the canceled send.
+        local writer = ngx.thread.spawn(function() return sock:send("slow") end)
+        assert(ngx.thread.kill(writer))
+        local ok, data, err = ngx.thread.wait(reader)
+        assert(ok and data == nil and err == "closed", err)
+    }
+    content_by_lua_block {
+        ngx.say("done")
+    }
+--- stream_response_like chomp
+^(?:s|sl|slo)?done\n$
+--- no_error_log
+[error]
+[alert]

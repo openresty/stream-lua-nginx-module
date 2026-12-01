@@ -2927,7 +2927,14 @@ ngx_stream_lua_check_broken_connection(ngx_stream_lua_request_t *r,
 
     c = r->connection;
 
-    if (c->error) {
+    if (r->req_socket_canceled || r->downstream_read_closed
+        || r->monitor_tls_read)
+    {
+        return ngx_stream_lua_check_closed_socket(r);
+    }
+
+    /* SSL_read() can observe close_notify while TCP is still open. */
+    if (c->error || c->read->eof) {
         if ((ngx_event_flags & NGX_USE_LEVEL_EVENT) && ev->active) {
 
             event = ev->write ? NGX_WRITE_EVENT : NGX_READ_EVENT;
@@ -2935,6 +2942,11 @@ ngx_stream_lua_check_broken_connection(ngx_stream_lua_request_t *r,
             if (ngx_del_event(ev, event, 0) != NGX_OK) {
                 return NGX_STREAM_INTERNAL_SERVER_ERROR;
             }
+        }
+
+        if (c->read->eof) {
+            ngx_log_error(NGX_LOG_INFO, ev->log, 0,
+                          "stream client prematurely closed connection");
         }
 
         return NGX_ERROR;
@@ -3036,7 +3048,7 @@ ngx_stream_lua_rd_check_broken_connection(ngx_stream_lua_request_t *r)
         return;
     }
 
-    if (ctx->on_abort_co_ctx == NULL) {
+    if (ctx->on_abort_co_ctx == NULL || rc == NGX_STREAM_INTERNAL_SERVER_ERROR) {
         r->connection->error = 1;
         ngx_stream_lua_request_cleanup(ctx, 0);
         ngx_stream_lua_finalize_request(r, rc);
