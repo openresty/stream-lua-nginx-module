@@ -3609,6 +3609,10 @@ ngx_stream_lua_socket_tcp_read(ngx_stream_lua_request_t *r,
             }
 
             if (preread) {
+                /* Native preread can fill this buffer before Lua content
+                 * runs. Bytes counted at accept or by Lua are already in
+                 * the session total. */
+                r->session->received = ngx_max(r->session->received, preread);
 
                 if ((off_t) size > preread) {
                     size = (size_t) preread;

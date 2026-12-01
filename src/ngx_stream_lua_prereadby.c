@@ -73,7 +73,11 @@ ngx_stream_lua_preread_phase(ngx_stream_session_t *s,
     ngx_stream_lua_preread_call_t   call, *previous;
 
     c = s->connection;
-    if (c->type != SOCK_STREAM) {
+    ctx = ngx_stream_get_module_ctx(s, ngx_stream_lua_module);
+    if (c->type != SOCK_STREAM
+        || (ph->handler != ngx_stream_lua_preread_handler
+            && (ctx == NULL || !ctx->entered_preread_phase)))
+    {
         return ngx_stream_core_preread_phase(s, ph);
     }
 
@@ -198,6 +202,7 @@ ngx_stream_lua_preread_may_pass(ngx_stream_session_t *s,
 ngx_int_t
 ngx_stream_lua_preread_handler(ngx_stream_session_t *s)
 {
+    off_t                         buffered;
     ngx_int_t                     rc;
     ngx_stream_lua_ctx_t         *ctx;
     ngx_stream_lua_srv_conf_t    *lscf;
@@ -280,6 +285,13 @@ ngx_stream_lua_preread_handler(ngx_stream_session_t *s)
         }
 
         return NGX_DECLINED;
+    }
+
+    /* Earlier native phases may have buffered input before selecting this
+     * server by SNI. The core already counts input present at accept. */
+    if (r->connection->type == SOCK_STREAM && r->connection->buffer) {
+        buffered = ngx_buf_size(r->connection->buffer);
+        s->received = ngx_max(s->received, buffered);
     }
 
     r->connection->read->handler = ngx_stream_lua_request_handler;
