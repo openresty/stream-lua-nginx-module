@@ -16,7 +16,7 @@ $ENV{TEST_NGINX_MEMCACHED_PORT} ||= 11211;
 $ENV{TEST_NGINX_MYSQL_PORT} ||= 3306;
 
 our $LuaCpath = $ENV{LUA_CPATH} ||
-    '/usr/local/openresty-debug/lualib/?.so;/usr/local/openresty/lualib/?.so;;';
+    ';;/usr/local/openresty/lualib/?.so;/usr/local/openresty-debug/lualib/?.so';
 
 no_long_string();
 
