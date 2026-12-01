@@ -179,7 +179,7 @@ https://github.com/openresty/lua-nginx-module/issues/1915
             return true
         end
 
-        local host = "notexistdomain.openresty.org"
+        local host = "example.invalid"
         local port = 80
 
         local threads = {}
@@ -205,7 +205,7 @@ GET /t
 --- response_body
 res: false
 --- error_log
-notexistdomain.openresty.org could not be resolved
+example.invalid could not be resolved (3: Host not found)
 
 
 
@@ -259,7 +259,7 @@ res: true
 
 
 
-=== TEST 8: domain exists with udp socket
+=== TEST 8: resolve a nonexistent domain in a UDP light thread
 https://github.com/openresty/lua-nginx-module/issues/1915
 --- stream_config eval
     "lua_package_path '$::HtmlDir/?.lua;./?.lua;;';"
@@ -279,7 +279,7 @@ https://github.com/openresty/lua-nginx-module/issues/1915
             return true
         end
 
-        local host = "notexistdomain.openresty.org"
+        local host = "example.invalid"
         local port = 80
 
         local threads = {}
@@ -305,11 +305,11 @@ GET /t
 --- response_body
 res: false
 --- error_log
-notexistdomain.openresty.org could not be resolved
+example.invalid could not be resolved (3: Host not found)
 
 
 
-=== TEST 9: udp: nginx crash when resolve an not exist domain in ngx.thread.spawn
+=== TEST 9: domain exists with udp socket
 https://github.com/openresty/lua-nginx-module/issues/1915
 --- stream_config eval
     "lua_package_path '$::HtmlDir/?.lua;./?.lua;;';"
