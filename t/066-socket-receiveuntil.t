@@ -1346,6 +1346,7 @@ close: 1 nil
 --- config
     server_tokens off;
     location = /slow {
+        lua_check_client_abort on;
         lua_http10_buffering off;
         content_by_lua_block {
             ngx.print("hello")
@@ -1461,6 +1462,7 @@ close: 1 nil
     }
 --- config
     location = /slow {
+        lua_check_client_abort on;
         lua_http10_buffering off;
         content_by_lua_block {
             ngx.print("abc")
@@ -2171,6 +2173,7 @@ close: 1 nil
     }
 --- config
     location = /slow {
+        lua_check_client_abort on;
         lua_http10_buffering off;
         content_by_lua_block {
             ngx.print("abc")

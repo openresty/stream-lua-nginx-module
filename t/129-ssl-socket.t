@@ -1991,7 +1991,12 @@ SSL reused session
 --- stream_config
     server {
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
-        content_by_lua_block { ngx.sleep(1) }
+        content_by_lua_block {
+            -- Leave the handshake unanswered until the client closes.
+            local sock = assert(ngx.req.socket())
+            sock:settimeout(2000)
+            sock:receive("*a")
+        }
     }
 --- stream_server_config
 

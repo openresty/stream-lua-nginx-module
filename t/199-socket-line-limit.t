@@ -98,34 +98,37 @@ error: nil
 
 === TEST 4: partial progress does not refresh the line deadline
 --- stream_config
-    lua_socket_line_read_timeout 100ms;
+    lua_socket_line_read_timeout 300ms;
+
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        content_by_lua_block {
+            local peer = assert(ngx.req.socket())
+            assert(peer:receive(1) == "s")
+            assert(peer:send("a"))
+            ngx.sleep(0.18)
+            assert(peer:send("b"))
+            ngx.sleep(0.18)
+            assert(peer:send("c\n"))
+        }
+    }
 --- stream_server_config
     lua_socket_log_errors off;
 
     content_by_lua_block {
         local sock = assert(ngx.socket.connect("127.0.0.1",
-                                               $TEST_NGINX_SERVER_PORT))
-        assert(sock:send("GET /slow HTTP/1.0\r\nHost: localhost\r\n\r\n"))
-
-        local read_headers = sock:receiveuntil("\r\n\r\n")
-        assert(read_headers())
-
+                                               $TEST_NGINX_RAND_PORT_1))
         sock:settimeout(2000)
-        local line, err, part = sock:receive()
+
+        -- Arm the line deadline before the peer starts spacing the bytes.
+        local reader = ngx.thread.spawn(function() return sock:receive() end)
+        assert(sock:send("s"))
+        local ok, line, err, part = ngx.thread.wait(reader)
+        assert(ok, line)
         ngx.say("line: ", line)
         ngx.say("error: ", err)
         ngx.say("partial: ", part)
-    }
---- config
-    location = /slow {
-        content_by_lua_block {
-            ngx.header.content_length = 4
-            for _, byte in ipairs({ "a", "b", "c", "d" }) do
-                ngx.print(byte)
-                ngx.flush(true)
-                ngx.sleep(0.06)
-            end
-        }
+        assert(sock:receive(2) == "c\n")
     }
 --- stream_response
 line: nil

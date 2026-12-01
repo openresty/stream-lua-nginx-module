@@ -13,16 +13,6 @@ plan tests => repeat_each() * (blocks() * 4 + 1);
 $ENV{TEST_NGINX_MEMCACHED_PORT} ||= 11211;
 $ENV{TEST_NGINX_RESOLVER} ||= '8.8.8.8';
 
-sub read_file {
-    my $infile = shift;
-    open my $in, $infile
-        or die "cannot open $infile for reading: $!";
-    my $cert = do { local $/; <$in> };
-    close $in;
-    $cert;
-}
-
-our $DSTRootCertificate = read_file("t/cert/root-ca.crt");
 our $ServerRoot = server_root();
 
 #no_diff();
@@ -432,8 +422,7 @@ qr/warn\(\): time: \d+/
 
         local function handler()
             local sock = ngx.socket.tcp()
-            local port = 80
-            local ok, err = sock:connect("agentzh.org", port)
+            local ok, err = sock:connect("localhost", $TEST_NGINX_SERVER_PORT)
             if not ok then
                 say("failed to connect: ", err)
                 done = true
@@ -442,8 +431,7 @@ qr/warn\(\): time: \d+/
 
             say("connected: ", ok)
 
-            local req = "GET / HTTP/1.0\r\nHost: agentzh.org\r\nConnection: close\r\n\r\n"
-            -- req = "OK"
+            local req = "GET /resolver HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n"
 
             local bytes, err = sock:send(req)
             if not bytes then
@@ -490,10 +478,12 @@ qr/warn\(\): time: \d+/
         end
         ngx.print(logs)
     }
+--- config
+    location = /resolver { return 200 "ok"; }
 --- stream_response_like
 timer created
 connected: 1
-request sent: 56
+request sent: 62
 first line received: HTTP\/1\.1 200 OK
 second line received: (?:Date|Server): .*?
 --- no_error_log
@@ -669,7 +659,6 @@ ok
 
 === TEST 18: syslog error log
 --- stream_config
-    #error_log syslog:server=127.0.0.1:12345 error;
     init_worker_by_lua_block {
         done = false
         os.execute("sleep 0.1")
@@ -684,8 +673,8 @@ ok
         ngx.say("ok")
     }
 --- log_level: error
---- error_log_file: syslog:server=127.0.0.1:12345
---- udp_listen: 12345
+--- error_log_file: syslog:server=127.0.0.1:$TEST_NGINX_RAND_PORT_1
+--- udp_listen: $TEST_NGINX_RAND_PORT_1
 --- udp_query eval: qr/Bad bad bad/
 --- udp_reply: hello
 --- wait: 0.1
@@ -713,9 +702,15 @@ ok
 
 
 === TEST 20: lua_ssl_trusted_certificate
+--- http_config
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 ssl;
+        ssl_certificate ../../cert/mtls_server_chain.crt;
+        ssl_certificate_key ../../cert/mtls_server.key;
+        location / { return 200; }
+    }
 --- stream_config
-    resolver $TEST_NGINX_RESOLVER ipv6=off;
-    lua_ssl_trusted_certificate ../html/trusted.crt;
+    lua_ssl_trusted_certificate ../../cert/mtls_ca.crt;
     lua_ssl_verify_depth 2;
 
     init_worker_by_lua_block {
@@ -726,7 +721,7 @@ ok
         local function test_ssl_verify()
             local sock = ngx.socket.tcp()
             sock:settimeout(2000)
-            local ok, err = sock:connect("openresty.org", 443)
+            local ok, err = sock:connect("127.0.0.1", $TEST_NGINX_RAND_PORT_1)
             if not ok then
                 ngx.log(ngx.ERR, "failed to connect: ", err)
                 return
@@ -734,7 +729,7 @@ ok
 
             ngx.log(ngx.WARN, "connected: ", ok)
 
-            local session, err = sock:sslhandshake(nil, "openresty.org", true)
+            local session, err = sock:sslhandshake(nil, "example.com", true)
             if not session then
                 ngx.log(ngx.ERR, "failed to do SSL handshake: ", err)
                 return
@@ -761,9 +756,6 @@ ok
 
         ngx.say('ok')
     }
---- user_files eval
-">>> trusted.crt
-$::DSTRootCertificate"
 
 --- stream_response
 ok

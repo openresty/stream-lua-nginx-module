@@ -2,7 +2,7 @@
 
 use Test::Nginx::Socket::Lua::Stream;
 
-plan tests => repeat_each() * (blocks() * 4 + 30);
+plan tests => repeat_each() * (blocks() * 4 + 31);
 
 our $HtmlDir = html_dir;
 
@@ -1964,6 +1964,7 @@ timeout
 
 === TEST 43: conn queuing: client aborting while connect operation is queued
 --- stream_server_config
+    lua_check_client_abort on;
     content_by_lua_block {
         local port = $TEST_NGINX_MEMCACHED_PORT
         local opts = {pool_size = 1, backlog = 1}
@@ -1979,6 +1980,8 @@ timeout
 --- ignore_stream_response
 --- timeout: 0.1
 --- abort
+--- error_log
+stream lua tcp socket abort queueing
 --- no_error_log
 [error]
 

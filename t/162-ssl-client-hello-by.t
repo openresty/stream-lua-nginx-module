@@ -1431,7 +1431,7 @@ github issue #723
     server {
         listen unix:$TEST_NGINX_HTML_DIR/nginx.sock ssl;
 
-        error_log syslog:server=127.0.0.1:12345 debug;
+        error_log syslog:server=127.0.0.1:$TEST_NGINX_RAND_PORT_1 debug;
 
         ssl_client_hello_by_lua_block { print("ssl client hello by lua is running!") }
         ssl_certificate ../../cert/test.crt;
