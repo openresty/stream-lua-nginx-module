@@ -600,9 +600,44 @@ ngx_module_t ngx_stream_lua_module = {
 
 #if (nginx_version >= 1025005)
 #if !(freenginx)
-static ngx_int_t
-ngx_stream_lua_add_pass_addrs(ngx_pool_t *pool, ngx_stream_conf_addr_t *addr)
+/* Use the optional module's directive offset to read its merged flag. */
+static ngx_command_t *
+ngx_stream_lua_ssl_preread_flag(ngx_cycle_t *cycle, ngx_uint_t *index)
 {
+    ngx_uint_t      i;
+    ngx_module_t   *module;
+    ngx_command_t  *cmd;
+
+    for (i = 0; cycle->modules[i]; i++) {
+        module = cycle->modules[i];
+        if (module->type != NGX_STREAM_MODULE
+            || ngx_strcmp(module->name, "ngx_stream_ssl_preread_module") != 0)
+        {
+            continue;
+        }
+
+        for (cmd = module->commands; cmd->name.len; cmd++) {
+            if (cmd->set == ngx_conf_set_flag_slot
+                && cmd->conf == NGX_STREAM_SRV_CONF_OFFSET
+                && ngx_strcmp(cmd->name.data, "ssl_preread") == 0)
+            {
+                *index = module->ctx_index;
+                return cmd;
+            }
+        }
+
+        break;
+    }
+
+    return NULL;
+}
+
+
+static ngx_int_t
+ngx_stream_lua_add_pass_addrs(ngx_pool_t *pool, ngx_stream_conf_addr_t *addr,
+    ngx_uint_t preread_index, ngx_uint_t enabled_offset)
+{
+    u_char                       *conf;
     ngx_uint_t                    n;
     ngx_addr_t                   *listen;
     ngx_stream_core_srv_conf_t  **servers;
@@ -623,7 +658,10 @@ ngx_stream_lua_add_pass_addrs(ngx_pool_t *pool, ngx_stream_conf_addr_t *addr)
     /* A later SNI lookup can select the pass server on this address. */
     for (n = 0; n < addr->servers.nelts; n++) {
         lscf = servers[n]->ctx->srv_conf[ngx_stream_lua_module.ctx_index];
-        if (lscf->pass_connection || lscf->preread_handler == NULL) {
+        conf = servers[n]->ctx->srv_conf[preread_index];
+        if (lscf->pass_connection || lscf->preread_handler == NULL
+            || !*(ngx_flag_t *) (conf + enabled_offset))
+        {
             continue;
         }
 
@@ -658,7 +696,8 @@ ngx_stream_lua_init_pass_servers(ngx_cycle_t *cycle,
     ngx_stream_lua_srv_conf_t    *lscf;
 
 #if !(freenginx)
-    ngx_uint_t                    p;
+    ngx_uint_t                    p, preread_index;
+    ngx_command_t                *preread;
     ngx_stream_conf_addr_t       *addrs;
     ngx_stream_conf_port_t       *ports;
 #endif
@@ -691,6 +730,11 @@ ngx_stream_lua_init_pass_servers(ngx_cycle_t *cycle,
             return NGX_OK;
         }
 
+        preread = ngx_stream_lua_ssl_preread_flag(cycle, &preread_index);
+        if (preread == NULL) {
+            return NGX_OK;
+        }
+
         ports = cmcf->ports->elts;
         for (p = 0; p < cmcf->ports->nelts; p++) {
             if (ports[p].type != SOCK_STREAM) {
@@ -700,8 +744,9 @@ ngx_stream_lua_init_pass_servers(ngx_cycle_t *cycle,
             addrs = ports[p].addrs.elts;
             for (n = 0; n < ports[p].addrs.nelts; n++) {
                 if (addrs[n].servers.nelts > 1
-                    && ngx_stream_lua_add_pass_addrs(cycle->pool, &addrs[n])
-                       != NGX_OK)
+                    && ngx_stream_lua_add_pass_addrs(cycle->pool, &addrs[n],
+                                                     preread_index,
+                                                     preread->offset) != NGX_OK)
                 {
                     return NGX_ERROR;
                 }

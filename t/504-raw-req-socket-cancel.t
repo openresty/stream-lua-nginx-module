@@ -701,6 +701,7 @@ ok
 === TEST 13: bound preread only on the listen address shared with pass
 --- stream_config
     preread_by_lua_no_postpone on;
+    ssl_preread on;
     server {
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 default_server;
         listen 0.0.0.0:$TEST_NGINX_RAND_PORT_1 default_server;
@@ -725,6 +726,7 @@ ok
         return plain;
     }
 --- stream_server_config
+    ssl_preread off;
     content_by_lua_block {
         for _, host in ipairs({ "127.0.0.1", "127.0.0.2" }) do
             local sock = assert(ngx.socket.connect(host, $TEST_NGINX_RAND_PORT_1))
@@ -736,6 +738,65 @@ ok
 --- stream_response
 6
 14
+--- no_error_log
+[error]
+[alert]
+--- skip_nginx: 4: < 1.25.5: stream pass module unavailable
+--- skip_eval: 4: $::NoStreamPass
+
+
+
+=== TEST 14: on_abort receives close_notify with ssl_preread off and a sibling pass server
+--- stream_config
+    preread_by_lua_no_postpone on;
+    ssl_preread on;
+    ssl_certificate "$TEST_NGINX_CERT_DIR/cert/test.crt";
+    ssl_certificate_key "$TEST_NGINX_CERT_DIR/cert/test.key";
+
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 ssl default_server;
+        ssl_preread off;
+        lua_check_client_abort on;
+        preread_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            local aborted = assert(require("ngx.semaphore").new())
+            assert(ngx.on_abort(function() aborted:post() end))
+            local reader = ngx.thread.spawn(function() return sock:receive(1) end)
+            assert(ngx.thread.kill(reader))
+            ngx.say("ready")
+            assert(aborted:wait(1), "missing TLS abort callback")
+        }
+        proxy_half_close on;
+        proxy_pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+    }
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 ssl;
+        server_name other.example;
+        pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+    }
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+        ssl_preread off;
+        content_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            ngx.print(assert(sock:receive("*a")))
+        }
+    }
+--- stream_server_config
+    ssl_preread off;
+    content_by_lua_block {
+        local ffi = require "ffi"
+        ffi.cdef "int SSL_shutdown(void *ssl);"
+        local sock = assert(ngx.socket.connect("127.0.0.1", $TEST_NGINX_RAND_PORT_1))
+        assert(sock:sslhandshake(false))
+        assert(sock:receive() == "ready")
+        assert(sock:send("payload"))
+        assert(ffi.C.SSL_shutdown(assert(sock:getsslpointer())) == 0)
+        ngx.say(assert(sock:receive("*a")))
+        assert(sock:close())
+    }
+--- stream_response
+payload
 --- no_error_log
 [error]
 [alert]

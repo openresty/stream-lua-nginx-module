@@ -385,9 +385,11 @@ listener, even when both arrive in one write.
 
 nginx requires an empty core preread buffer at handoff. To strip a routing
 prefix before `ssl_preread` selects a virtual server by SNI, set
-`preread_by_lua_no_postpone on` in the `stream` block. Lua leaves the
-following ClientHello on the socket when a virtual server on that address uses
-`pass`, even if the default server uses another content handler.
+`preread_by_lua_no_postpone on` in the `stream` block. When `ssl_preread`
+is enabled and a virtual server on that address uses `pass`, Lua leaves the
+following ClientHello on the socket for SNI routing. With `ssl_preread off`,
+a sibling server's `pass` directive has no effect on Lua reads or disconnect
+monitoring in the current server.
 
 This SNI handoff requires a backend where nginx can inspect the ClientHello
 with `MSG_PEEK`. On a consuming backend such as `poll`, a later
