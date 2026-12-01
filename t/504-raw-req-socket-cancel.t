@@ -9,6 +9,8 @@ $ENV{TEST_NGINX_CERT_DIR} ||= dirname(abs_path(__FILE__));
 my $nginx = $ENV{TEST_NGINX_BINARY} || 'nginx';
 my $build = `$nginx -V 2>&1`;
 our $NoStreamPass = $build =~ /freenginx\/|--without-stream_pass_module/;
+my $preload = join ' ', grep { defined } @ENV{qw(LD_PRELOAD TEST_NGINX_LD_PRELOAD)};
+our $MockIO = $preload =~ /\bmockeagain\.so\b/ && ($ENV{MOCKEAGAIN} || '') =~ /[rw]/i;
 
 repeat_each(2);
 workers(1);
@@ -553,8 +555,11 @@ payload
 --- grep_error_log eval: qr/routing header (?:start|end)|stream lua tcp socket recv returned [1-9]\d*$/
 --- grep_error_log_out eval
 my $read = qr/stream lua tcp socket recv returned [1-9]\d*\n/;
-my $header = qr/routing header start\n(?:$read){1,8}routing header end\n/;
-qr/\A(?:$read)*$header(?:$read)*$header(?:$read)*\z/
+# A mocked TCP read or write can split all 1032 header bytes into single bytes.
+my $max_tcp_reads = $::MockIO ? 1032 : 8;
+my $tcp = qr/routing header start\n(?:$read){1,$max_tcp_reads}routing header end\n/;
+my $tls = qr/routing header start\n(?:$read){1,8}routing header end\n/;
+qr/\A(?:$read)*$tcp(?:$read)*$tls(?:$read)*\z/
 --- no_error_log
 [error]
 [alert]
@@ -703,6 +708,7 @@ ok
 --- stream_config
     preread_by_lua_no_postpone on;
     ssl_preread on;
+    lua_socket_line_read_timeout 1s;
     server {
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 default_server;
         listen 0.0.0.0:$TEST_NGINX_RAND_PORT_1 default_server;
@@ -711,7 +717,8 @@ ok
             assert(sock:receive() == "route")
             local bytes = ngx.var.bytes_received
             assert(sock:receive() == "payload")
-            ngx.say(bytes)
+            ngx.say(bytes, " ", ngx.var.bytes_received)
+            ngx.flush(true)
             return ngx.exit(200)
         }
         return fallback;
@@ -736,9 +743,11 @@ ok
             assert(sock:close())
         end
     }
---- stream_response
-6
-14
+--- stream_response_like eval
+# Short I/O can leave any part of the second line for the next plain read.
+my $plain = $::MockIO ? qr/(?:[6-9]|1[0-4])/ : 14;
+qr/\A6 14\n$plain 14\n\z/
+--- log_level: info
 --- no_error_log
 [error]
 [alert]

@@ -3408,7 +3408,7 @@ ngx_stream_lua_pass_delimiter_size(ngx_stream_lua_socket_compiled_pattern_t *cp,
  * Bound the consuming read before it takes bytes for the next listener. */
 static size_t
 ngx_stream_lua_pass_read_size(ngx_stream_lua_socket_tcp_upstream_t *u,
-    u_char *buf, size_t size)
+    u_char *buf, size_t size, ngx_uint_t resuming)
 {
     u_char            *p;
     ssize_t            n;
@@ -3464,6 +3464,13 @@ ngx_stream_lua_pass_read_size(ngx_stream_lua_socket_tcp_upstream_t *u,
     } else
 #endif
     {
+        /* A peek can succeed even if the consuming read returns NGX_AGAIN.
+         * On wakeup, consume one byte before peeking again. One byte cannot
+         * cross the line or delimiter that the input filter is waiting for. */
+        if (resuming) {
+            return 1;
+        }
+
         n = recv(c->fd, (char *) buf, size, MSG_PEEK);
     }
 
@@ -3647,7 +3654,8 @@ ngx_stream_lua_socket_tcp_read(ngx_stream_lua_request_t *r,
                        "stream lua tcp socket try to recv data %uz", size);
 
         if (u->raw_downstream && r->preread_may_pass) {
-            size = ngx_stream_lua_pass_read_size(u, b->last, size);
+            size = ngx_stream_lua_pass_read_size(u, b->last, size,
+                                                 u->read_waiting && !read);
         }
 
         n = c->recv(c, b->last, size);
