@@ -634,6 +634,24 @@ ngx_stream_lua_ssl_preread_flag(ngx_cycle_t *cycle, ngx_uint_t *index)
 
 
 static ngx_int_t
+ngx_stream_lua_has_sni_name(ngx_stream_core_srv_conf_t *cscf)
+{
+    ngx_uint_t                 i;
+    ngx_stream_server_name_t  *names;
+
+    /* ssl_preread skips virtual server lookup for an empty SNI name. */
+    names = cscf->server_names.elts;
+    for (i = 0; i < cscf->server_names.nelts; i++) {
+        if (names[i].name.len) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+
+static ngx_int_t
 ngx_stream_lua_add_pass_addrs(ngx_pool_t *pool, ngx_stream_conf_addr_t *addr,
     ngx_uint_t preread_index, ngx_uint_t enabled_offset)
 {
@@ -646,7 +664,7 @@ ngx_stream_lua_add_pass_addrs(ngx_pool_t *pool, ngx_stream_conf_addr_t *addr,
     servers = addr->servers.elts;
     for (n = 0; n < addr->servers.nelts; n++) {
         lscf = servers[n]->ctx->srv_conf[ngx_stream_lua_module.ctx_index];
-        if (lscf->pass_connection) {
+        if (lscf->pass_connection && ngx_stream_lua_has_sni_name(servers[n])) {
             break;
         }
     }

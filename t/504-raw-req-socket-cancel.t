@@ -631,6 +631,7 @@ router bytes received: 7
     preread_by_lua_no_postpone on;
     server {
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 default_server;
+        server_name fallback.example;
         ssl_preread on;
         preread_by_lua_block {
             local sock = assert(ngx.req.socket())
@@ -644,7 +645,7 @@ router bytes received: 7
     }
     server {
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
-        server_name route.example;
+        server_name "" route.example;
         pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
     }
     server {
@@ -746,7 +747,7 @@ ok
 
 
 
-=== TEST 14: on_abort receives close_notify with ssl_preread off and a sibling pass server
+=== TEST 14: on_abort receives close_notify when ssl_preread cannot select a sibling pass server
 --- stream_config
     preread_by_lua_no_postpone on;
     ssl_preread on;
@@ -756,23 +757,21 @@ ok
     server {
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 ssl default_server;
         ssl_preread off;
-        lua_check_client_abort on;
-        preread_by_lua_block {
-            local sock = assert(ngx.req.socket())
-            local aborted = assert(require("ngx.semaphore").new())
-            assert(ngx.on_abort(function() aborted:post() end))
-            local reader = ngx.thread.spawn(function() return sock:receive(1) end)
-            assert(ngx.thread.kill(reader))
-            ngx.say("ready")
-            assert(aborted:wait(1), "missing TLS abort callback")
-        }
-        proxy_half_close on;
-        proxy_pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+        include ../html/abort-proxy.conf;
     }
     server {
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 ssl;
         server_name other.example;
         pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+    }
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_3 ssl default_server;
+        pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+    }
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_3 ssl;
+        server_name route.example;
+        include ../html/abort-proxy.conf;
     }
     server {
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
@@ -787,15 +786,33 @@ ok
     content_by_lua_block {
         local ffi = require "ffi"
         ffi.cdef "int SSL_shutdown(void *ssl);"
-        local sock = assert(ngx.socket.connect("127.0.0.1", $TEST_NGINX_RAND_PORT_1))
-        assert(sock:sslhandshake(false))
-        assert(sock:receive() == "ready")
-        assert(sock:send("payload"))
-        assert(ffi.C.SSL_shutdown(assert(sock:getsslpointer())) == 0)
-        ngx.say(assert(sock:receive("*a")))
-        assert(sock:close())
+
+        for _, port in ipairs({ $TEST_NGINX_RAND_PORT_1, $TEST_NGINX_RAND_PORT_3 }) do
+            local sock = assert(ngx.socket.connect("127.0.0.1", port))
+            assert(sock:sslhandshake(false, "route.example"))
+            assert(sock:receive() == "ready")
+            assert(sock:send("payload"))
+            assert(ffi.C.SSL_shutdown(assert(sock:getsslpointer())) == 0)
+            ngx.say(assert(sock:receive("*a")))
+            assert(sock:close())
+        end
     }
+--- user_files
+>>> abort-proxy.conf
+lua_check_client_abort on;
+preread_by_lua_block {
+    local sock = assert(ngx.req.socket())
+    local aborted = assert(require("ngx.semaphore").new())
+    assert(ngx.on_abort(function() aborted:post() end))
+    local reader = ngx.thread.spawn(function() return sock:receive(1) end)
+    assert(ngx.thread.kill(reader))
+    ngx.say("ready")
+    assert(aborted:wait(1), "missing TLS abort callback")
+}
+proxy_half_close on;
+proxy_pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
 --- stream_response
+payload
 payload
 --- no_error_log
 [error]
