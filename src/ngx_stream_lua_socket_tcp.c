@@ -4129,6 +4129,8 @@ ngx_stream_lua_socket_tcp_receive_retval_handler(ngx_stream_lua_request_t *r,
         if (llcf->check_client_abort) {
 
             r->read_event_handler = ngx_stream_lua_rd_check_broken_connection;
+            /* A TCP FIN can follow input still queued for the next read. */
+            r->monitor_socket_read = 1;
 
             ev = r->connection->read;
 
@@ -4145,7 +4147,6 @@ ngx_stream_lua_socket_tcp_receive_retval_handler(ngx_stream_lua_request_t *r,
 #if (NGX_STREAM_SSL)
             /* ngx_ssl_recv() can return the final bytes and cache EOF. */
             if (r->connection->ssl && r->connection->ssl->handshaked) {
-                r->monitor_tls_read = 1;
                 if (r->connection->ssl->last == NGX_DONE) {
                     ev->eof = 1;
                 }

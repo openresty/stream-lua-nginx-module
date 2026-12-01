@@ -36,7 +36,7 @@ struct ngx_stream_lua_request_s {
 #endif
     unsigned                              downstream_read_closed:1;
     unsigned                              req_socket_canceled:1;
-    unsigned                              monitor_tls_read:1;
+    unsigned                              monitor_socket_read:1;
     unsigned                              preread_may_pass:1;
 
     ngx_stream_lua_event_handler_pt       read_event_handler;

@@ -1255,3 +1255,35 @@ on_abort
 --- no_error_log
 [error]
 [alert]
+
+
+
+=== TEST 25: on_abort wakes a TCP reader with unread input after a successful receive
+--- stream_config
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        lua_check_client_abort on;
+        lua_socket_buffer_size 1;
+        content_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            local aborted = assert(require("ngx.semaphore").new())
+            assert(ngx.on_abort(function() aborted:post() end))
+            assert(sock:receive(1) == "a")
+            ngx.say("ready")
+            assert(aborted:wait(1), "missing TCP abort callback")
+            ngx.say(assert(sock:receive(1)))
+        }
+    }
+--- stream_server_config
+    content_by_lua_block {
+        local sock = assert(ngx.socket.connect("127.0.0.1", $TEST_NGINX_RAND_PORT_1))
+        assert(sock:send("ab"))
+        assert(sock:receive() == "ready")
+        assert(sock:shutdown("send"))
+        ngx.say(assert(sock:receive()))
+    }
+--- stream_response
+b
+--- no_error_log
+[error]
+[alert]

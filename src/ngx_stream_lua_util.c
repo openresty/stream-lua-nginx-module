@@ -2927,9 +2927,7 @@ ngx_stream_lua_check_broken_connection(ngx_stream_lua_request_t *r,
 
     c = r->connection;
 
-    if (r->req_socket_canceled || r->downstream_read_closed
-        || r->monitor_tls_read)
-    {
+    if (r->req_socket_canceled || r->monitor_socket_read) {
         return ngx_stream_lua_check_closed_socket(r);
     }
 

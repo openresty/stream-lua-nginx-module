@@ -422,6 +422,8 @@ a TLS-terminated proxy it can buffer application data and observe the
 following `close_notify` while preserving those bytes for the proxy. In the
 content phase, the monitor discards input arriving after cancellation.
 
+After a successful TCP receive, a client half-close can trigger the callback
+while unread input remains available to Lua.
 After a successful TLS receive, the monitor can process a subsequent
 `close_notify` while TCP remains open. Application data preceding the alert
 stays available to the next socket read. The monitor can observe the alert
