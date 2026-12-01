@@ -275,7 +275,7 @@ server {
 
 
 
-=== TEST 6: upstream sockets bind 0.0.0.0 (wildcard, regression for INADDR_NONE bug)
+=== TEST 7: upstream sockets bind 0.0.0.0 (wildcard, regression for INADDR_NONE bug)
 --- stream_config
 server {
    listen 127.0.1.2:2986 udp;
