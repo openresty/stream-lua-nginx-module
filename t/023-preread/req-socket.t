@@ -2,7 +2,6 @@
 
 use Cwd qw(abs_path);
 use File::Basename qw(dirname);
-use t::StreamModules;
 use Test::Nginx::Socket::Lua::Stream;
 repeat_each(2);
 
@@ -207,7 +206,6 @@ received:  worl
 received: d
 --- no_error_log
 [error]
---- skip_eval: 3: $t::StreamModules::NoSslPreread
 
 
 
@@ -253,7 +251,6 @@ received:  worl
 received: d
 --- no_error_log
 [error]
---- skip_eval: 3: $t::StreamModules::NoSslPreread
 
 
 
@@ -577,7 +574,6 @@ $ssl_preread_server_name = my.sni.server.name while prereading client data
 assertion failed!
 lua entry thread aborted
 --- skip_nginx: 8: >= 1.25.5
---- skip_eval: 8: $t::StreamModules::NoSslPreread
 
 
 
@@ -764,4 +760,3 @@ payload
 14
 --- no_error_log
 [error]
---- skip_eval: 3: $t::StreamModules::NoSslPreread

@@ -2,7 +2,6 @@
 
 use Cwd qw(abs_path);
 use File::Basename qw(dirname);
-use t::StreamModules;
 use Test::Nginx::Socket::Lua::Stream;use t::StapThread;
 
 our $GCScript = <<_EOC_;
@@ -981,7 +980,6 @@ abcdefgh
 --- no_error_log
 [error]
 [alert]
---- skip_eval: 4: $t::StreamModules::NoSslPreread
 
 
 
@@ -1083,7 +1081,6 @@ abcdefgh
 --- no_error_log
 [error]
 [alert]
---- skip_eval: 4: $t::StreamModules::NoSslPreread
 
 
 
@@ -1143,7 +1140,6 @@ aaabcdefgh
 --- no_error_log
 [error]
 [alert]
---- skip_eval: 4: $t::StreamModules::NoSslPreread
 
 
 
@@ -1202,7 +1198,6 @@ router bytes received: 11
 --- no_error_log
 [error]
 [alert]
---- skip_eval: 5: $t::StreamModules::NoSslPreread
 
 
 

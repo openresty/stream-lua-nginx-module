@@ -2,13 +2,13 @@
 
 use Cwd qw(abs_path);
 use File::Basename qw(dirname);
-use t::StreamModules;
 use Test::Nginx::Socket::Lua::Stream;
 
 $ENV{TEST_NGINX_CERT_DIR} ||= dirname(abs_path(__FILE__));
 
-$ENV{TEST_NGINX_SSL_PREREAD_ON} = $t::StreamModules::NoSslPreread ? '' : 'ssl_preread on;';
-$ENV{TEST_NGINX_SSL_PREREAD_OFF} = $t::StreamModules::NoSslPreread ? '' : 'ssl_preread off;';
+my $nginx = $ENV{TEST_NGINX_BINARY} || 'nginx';
+my $build = `$nginx -V 2>&1`;
+our $NoStreamPass = $build =~ /freenginx\/|--without-stream_pass_module/;
 
 repeat_each(2);
 workers(1);
@@ -373,7 +373,6 @@ abcdefgh
 --- no_error_log
 [error]
 [alert]
---- skip_eval: 4: $t::StreamModules::NoSslPreread
 
 
 
@@ -432,7 +431,7 @@ payload
 [error]
 [alert]
 --- skip_nginx: 4: < 1.25.5: stream pass module unavailable
---- skip_eval: 4: $t::StreamModules::NoPass
+--- skip_eval: 4: $::NoStreamPass
 
 
 
@@ -502,7 +501,7 @@ payload
 [error]
 [alert]
 --- skip_nginx: 4: < 1.25.5: stream pass module unavailable
---- skip_eval: 4: $t::StreamModules::NoPass
+--- skip_eval: 4: $::NoStreamPass
 
 
 
@@ -560,7 +559,7 @@ qr/\A(?:$read)*$header(?:$read)*$header(?:$read)*\z/
 [error]
 [alert]
 --- skip_nginx: 5: < 1.25.5: stream pass module unavailable
---- skip_eval: 5: $t::StreamModules::NoPass
+--- skip_eval: 5: $::NoStreamPass
 
 
 
@@ -696,7 +695,7 @@ ok
 [alert]
 [crit]
 --- skip_nginx: 4: < 1.25.5: stream pass module unavailable
---- skip_eval: 4: $t::StreamModules::NoPass || $t::StreamModules::NoSslPreread
+--- skip_eval: 4: $::NoStreamPass
 
 
 
@@ -744,20 +743,20 @@ ok
 [error]
 [alert]
 --- skip_nginx: 4: < 1.25.5: stream pass module unavailable
---- skip_eval: 4: $t::StreamModules::NoPass || $t::StreamModules::NoSslPreread
+--- skip_eval: 4: $::NoStreamPass
 
 
 
 === TEST 14: on_abort receives close_notify when ssl_preread cannot select a sibling pass server
 --- stream_config
     preread_by_lua_no_postpone on;
-    $TEST_NGINX_SSL_PREREAD_ON
+    ssl_preread on;
     ssl_certificate "$TEST_NGINX_CERT_DIR/cert/test.crt";
     ssl_certificate_key "$TEST_NGINX_CERT_DIR/cert/test.key";
 
     server {
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 ssl default_server;
-        $TEST_NGINX_SSL_PREREAD_OFF
+        ssl_preread off;
         include ../html/abort-proxy.conf;
     }
     server {
@@ -776,14 +775,14 @@ ok
     }
     server {
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
-        $TEST_NGINX_SSL_PREREAD_OFF
+        ssl_preread off;
         content_by_lua_block {
             local sock = assert(ngx.req.socket())
             ngx.print(assert(sock:receive("*a")))
         }
     }
 --- stream_server_config
-    $TEST_NGINX_SSL_PREREAD_OFF
+    ssl_preread off;
     content_by_lua_block {
         local ffi = require "ffi"
         ffi.cdef "int SSL_shutdown(void *ssl);"
@@ -819,4 +818,4 @@ payload
 [error]
 [alert]
 --- skip_nginx: 4: < 1.25.5: stream pass module unavailable
---- skip_eval: 4: $t::StreamModules::NoPass
+--- skip_eval: 4: $::NoStreamPass

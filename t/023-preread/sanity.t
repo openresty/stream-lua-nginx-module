@@ -1,5 +1,4 @@
 # vim:set ft= ts=4 sw=4 et fdm=marker:
-use t::StreamModules;
 use Test::Nginx::Socket::Lua::Stream;
 #worker_connections(1014);
 #no_nginx_manager();
@@ -201,7 +200,6 @@ $ssl_preread_server_name = my.sni.server.name while prereading client data
 [crit]
 [warn]
 --- skip_nginx: 5: >= 1.25.5
---- skip_eval: 5: $t::StreamModules::NoSslPreread
 
 
 
