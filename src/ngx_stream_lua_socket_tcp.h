@@ -135,6 +135,7 @@ struct ngx_stream_lua_socket_tcp_upstream_s {
     ngx_chain_t                     *buf_in; /* last input data buffer */
     ngx_buf_t                        buffer; /* receive buffer */
 
+    u_char                          *peek_buf_end;
     off_t                            preread_owned;
     size_t                           length;
     size_t                           rest;

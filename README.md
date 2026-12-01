@@ -378,6 +378,16 @@ When a preread handler finishes, subsequent stream handlers receive the
 bytes left unread by Lua, including bytes the TCP cosocket read ahead while
 looking for a newline or a `receiveuntil` delimiter.
 
+Configure at most one of `pass` and `proxy_pass` in each `server` block.
+With `pass`, Lua can consume a routing line or a complete
+delimiter-terminated header and pass the following payload to the destination
+listener, even when both arrive in one write.
+
+The router can `peek` at the routing prefix before reading it. On TLS and
+other connections where the core buffers the peeked bytes, consume that prefix
+before handoff. A size-limited `receiveuntil` iterator can retain a partial
+delimiter, so finish the delimiter read before passing the connection.
+
 Canceling a light thread with a pending TCP request socket operation closes the
 Lua socket. If another thread is waiting on the same socket, its operation
 returns `nil, "closed"`. A pending receive also returns its partial input,
@@ -389,7 +399,9 @@ was registered. Input arriving after cancellation in the preread phase
 remains available to subsequent stream handlers. Once the preread buffer is
 full, the monitor leaves further input on the connection. A TLS
 `close_notify` can then remain unread until the next handler reads from the
-connection. In the content phase, the monitor discards input arriving after cancellation.
+connection. With the nginx `pass` directive, the monitor leaves incoming
+application data on the connection for the destination listener. In the
+content phase, the monitor discards input arriving after cancellation.
 
 After a successful TLS receive, the monitor can process a subsequent
 `close_notify` while TCP remains open. Application data preceding the alert

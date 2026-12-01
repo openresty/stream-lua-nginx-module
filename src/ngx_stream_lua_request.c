@@ -544,6 +544,7 @@ ngx_stream_lua_check_closed_socket(ngx_stream_lua_request_t *r)
     ngx_connection_t            *c;
     ngx_stream_lua_ctx_t        *ctx;
     ngx_stream_core_srv_conf_t  *cscf;
+    ngx_stream_lua_srv_conf_t   *lscf;
 
     c = r->connection;
     ctx = ngx_stream_lua_get_module_ctx(r, ngx_stream_lua_module);
@@ -554,6 +555,12 @@ ngx_stream_lua_check_closed_socket(ngx_stream_lua_request_t *r)
         read_input = 1;
     }
 #endif
+
+    /* pass transfers the connection with an empty core preread buffer. */
+    lscf = ngx_stream_lua_get_module_srv_conf(r, ngx_stream_lua_module);
+    if (!ctx->entered_content_phase && lscf->pass_connection) {
+        read_input = 0;
+    }
 
     preread = NULL;
     if (read_input && !ctx->entered_content_phase

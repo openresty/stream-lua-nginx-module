@@ -6,10 +6,14 @@ use Test::Nginx::Socket::Lua::Stream;
 
 $ENV{TEST_NGINX_CERT_DIR} ||= dirname(abs_path(__FILE__));
 
+my $nginx = $ENV{TEST_NGINX_BINARY} || 'nginx';
+my $build = `$nginx -V 2>&1`;
+our $NoStreamPass = $build =~ /freenginx\/|--without-stream_pass_module/;
+
 repeat_each(2);
 workers(1);
 
-plan tests => repeat_each() * blocks() * 4;
+plan tests => repeat_each() * (blocks() * 4 + 1);
 
 no_long_string();
 run_tests();
@@ -372,7 +376,194 @@ abcdefgh
 
 
 
-=== TEST 8: canceling a TLS peek counts the partial input handed to the proxy
+=== TEST 8: pass receives input sent after a canceled preread
+--- stream_config
+    lua_shared_dict handoff 64k;
+    map $server_port $next_port {
+        default 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+    }
+
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_3 ssl;
+        ssl_certificate "$TEST_NGINX_CERT_DIR/cert/test.crt";
+        ssl_certificate_key "$TEST_NGINX_CERT_DIR/cert/test.key";
+        lua_check_client_abort on;
+        preread_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            local reader = ngx.thread.spawn(function() return sock:receive(1) end)
+            assert(ngx.thread.kill(reader))
+            ngx.say("ready")
+            while not ngx.shared.handoff:get("sent") do
+                ngx.sleep(0.01)
+            end
+            ngx.sleep(0)
+        }
+        pass $next_port;
+    }
+
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+        content_by_lua_block {
+            ngx.say(assert(assert(ngx.req.socket()):receive()))
+        }
+    }
+--- stream_server_config
+    content_by_lua_block {
+        for i, port in ipairs({ $TEST_NGINX_RAND_PORT_1, $TEST_NGINX_RAND_PORT_3 }) do
+            ngx.shared.handoff:delete("sent")
+            local sock = assert(ngx.socket.connect("127.0.0.1", port))
+            sock:settimeout(1000)
+            if i == 2 then
+                assert(sock:sslhandshake(false))
+            end
+            assert(sock:receive() == "ready")
+            assert(sock:send("payload\n"))
+            assert(ngx.shared.handoff:set("sent", true))
+            ngx.say(assert(sock:receive()))
+            assert(sock:close())
+        end
+    }
+--- stream_response
+payload
+payload
+--- no_error_log
+[error]
+[alert]
+--- skip_nginx: 4: < 1.25.5: stream pass module unavailable
+--- skip_eval: 4: $::NoStreamPass
+
+
+
+=== TEST 9: pass preserves payload sent with a routing header in one write
+--- stream_config
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_3 ssl;
+        ssl_certificate "$TEST_NGINX_CERT_DIR/cert/test.crt";
+        ssl_certificate_key "$TEST_NGINX_CERT_DIR/cert/test.key";
+        lua_socket_buffer_size 5;
+        lua_socket_max_line_size 6;
+        preread_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            local prefix = assert(sock:peek(1))
+            local headers = { l = "lr", d = "dr", e = "e1", a = "ax" }
+            assert(sock:peek(2) == headers[prefix])
+            local mode = assert(sock:receive(1))
+            assert(mode == prefix)
+            if mode == "l" then
+                assert(sock:receive() == "route")
+            elseif mode == "d" then
+                local read = assert(sock:receiveuntil("::"))
+                assert(read() == "route")
+            elseif mode == "e" then
+                local line, err, partial = sock:receive()
+                assert(line == nil and err == "line too long" and partial == "123456")
+            else
+                assert(sock:receiveany(1) == "x")
+            end
+        }
+        pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+    }
+
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+        content_by_lua_block {
+            ngx.say(assert(assert(ngx.req.socket()):receive()))
+        }
+    }
+--- stream_server_config
+    content_by_lua_block {
+        local headers = { "lroute\r\n", "droute::", "ax", "e1234567" }
+        for i, port in ipairs({ $TEST_NGINX_RAND_PORT_1, $TEST_NGINX_RAND_PORT_3 }) do
+            for _, header in ipairs(headers) do
+                local sock = assert(ngx.socket.connect("127.0.0.1", port))
+                sock:settimeout(1000)
+                if i == 2 then
+                    assert(sock:sslhandshake(false))
+                end
+                assert(sock:send(header .. "payload\n"))
+                ngx.say(assert(sock:receive()))
+                assert(sock:close())
+            end
+        end
+    }
+--- stream_response
+payload
+payload
+payload
+payload
+payload
+payload
+payload
+payload
+--- no_error_log
+[error]
+[alert]
+--- skip_nginx: 4: < 1.25.5: stream pass module unavailable
+--- skip_eval: 4: $::NoStreamPass
+
+
+
+=== TEST 10: pass reads a multiline header up to a split, overlapping delimiter
+Bound successful reads for each routing header, allowing for short TCP and TLS reads.
+--- stream_config
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_3 ssl;
+        ssl_certificate "$TEST_NGINX_CERT_DIR/cert/test.crt";
+        ssl_certificate_key "$TEST_NGINX_CERT_DIR/cert/test.key";
+        lua_socket_buffer_size 1028;
+        preread_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            local read = assert(sock:receiveuntil("ENEND\n"))
+            ngx.log(ngx.NOTICE, "routing header start")
+            assert(read() == string.rep("field=1\n", 128) .. "EN")
+            ngx.log(ngx.NOTICE, "routing header end")
+        }
+        pass 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+    }
+
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_2;
+        content_by_lua_block {
+            ngx.say(assert(assert(ngx.req.socket()):receive()))
+        }
+    }
+--- stream_server_config
+    content_by_lua_block {
+        local fields = string.rep("field=1\n", 128)
+        for i, port in ipairs({ $TEST_NGINX_RAND_PORT_1, $TEST_NGINX_RAND_PORT_3 }) do
+            local sock = assert(ngx.socket.connect("127.0.0.1", port))
+            sock:settimeout(1000)
+            if i == 2 then
+                assert(sock:sslhandshake(false))
+            end
+            -- The first 1028 bytes end in ENEN. The actual delimiter
+            -- starts two bytes into that prefix.
+            assert(sock:send(fields .. "ENENEND\npayload\n"))
+            ngx.say(assert(sock:receive()))
+            assert(sock:close())
+        end
+    }
+--- stream_response
+payload
+payload
+--- log_level: debug
+--- grep_error_log eval: qr/routing header (?:start|end)|stream lua tcp socket recv returned [1-9]\d*$/
+--- grep_error_log_out eval
+my $read = qr/stream lua tcp socket recv returned [1-9]\d*\n/;
+my $header = qr/routing header start\n(?:$read){1,8}routing header end\n/;
+qr/\A(?:$read)*$header(?:$read)*$header(?:$read)*\z/
+--- no_error_log
+[error]
+[alert]
+--- skip_nginx: 5: < 1.25.5: stream pass module unavailable
+--- skip_eval: 5: $::NoStreamPass
+
+
+
+=== TEST 11: canceling a TLS peek counts the partial input handed to the proxy
 --- stream_config
     lua_shared_dict state 64k;
     server {

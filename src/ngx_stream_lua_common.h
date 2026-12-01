@@ -340,6 +340,7 @@ struct ngx_stream_lua_srv_conf_s {
 
     ngx_flag_t                       log_socket_errors;
     ngx_flag_t                       check_client_abort;
+    unsigned                         pass_connection:1;
 
 
     struct {

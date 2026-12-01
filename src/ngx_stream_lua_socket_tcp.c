@@ -2741,6 +2741,47 @@ ngx_stream_lua_socket_tcp_conn_retval_handler(ngx_stream_lua_request_t *r,
 }
 
 
+/* On a consuming preread backend the core reads up to buffer->end.
+ * A pass listener needs every byte beyond the routing prefix on the socket. */
+static ngx_int_t
+ngx_stream_lua_limit_pass_peek(ngx_stream_lua_request_t *r,
+    ngx_stream_lua_socket_tcp_upstream_t *u)
+{
+    ngx_buf_t                   *b;
+    ngx_stream_core_srv_conf_t  *cscf;
+
+    b = r->connection->buffer;
+    if (b == NULL) {
+        cscf = ngx_stream_get_module_srv_conf(r->session,
+                                              ngx_stream_core_module);
+        b = ngx_create_temp_buf(r->pool, cscf->preread_buffer_size);
+        if (b == NULL) {
+            return NGX_ERROR;
+        }
+
+        r->connection->buffer = b;
+    }
+
+    if (u->length < (size_t) (b->end - b->pos)) {
+        u->peek_buf_end = b->end;
+        b->end = b->pos + u->length;
+    }
+
+    return NGX_OK;
+}
+
+
+static void
+ngx_stream_lua_restore_peek_buffer(ngx_stream_lua_request_t *r,
+    ngx_stream_lua_socket_tcp_upstream_t *u)
+{
+    if (u->peek_buf_end) {
+        r->connection->buffer->end = u->peek_buf_end;
+        u->peek_buf_end = NULL;
+    }
+}
+
+
 static int
 ngx_stream_lua_socket_tcp_peek(lua_State *L)
 {
@@ -2831,6 +2872,11 @@ ngx_stream_lua_socket_tcp_peek(lua_State *L)
     } else {
         u->preread_snapshot = 0;
 
+        if (u->conf->pass_connection
+            && ngx_stream_lua_limit_pass_peek(r, u) != NGX_OK)
+        {
+            return luaL_error(L, "no memory");
+        }
     }
 
     coctx = ctx->cur_co_ctx;
@@ -2898,6 +2944,8 @@ ngx_stream_lua_socket_tcp_peek_resume(ngx_stream_lua_request_t *r)
 
         return ngx_stream_lua_run_posted_threads(c, vm, r, ctx, nreqs);
     }
+
+    ngx_stream_lua_restore_peek_buffer(r, u);
 
     ctx->resume_handler = ngx_stream_lua_wev_handler;
     /* read handler might have been changed by ngx_stream_core_preread_phase */
@@ -3323,6 +3371,116 @@ ngx_stream_lua_socket_read_any(void *data, ssize_t bytes)
 }
 
 
+/* Preview the compiled receiveuntil matcher without advancing the iterator.
+ * Its state can include a delimiter prefix consumed by an earlier read. */
+static size_t
+ngx_stream_lua_pass_delimiter_size(ngx_stream_lua_socket_compiled_pattern_t *cp,
+    u_char *buf, size_t size)
+{
+    int                         state;
+    size_t                      i;
+    ngx_stream_lua_dfa_edge_t  *edge;
+
+    state = cp->state;
+    for (i = 0; i < size; i++) {
+        if (buf[i] == cp->pattern.data[state]) {
+            if (++state == (int) cp->pattern.len) {
+                return i + 1;
+            }
+
+            continue;
+        }
+
+        edge = (state >= 2 && cp->recovering) ? cp->recovering[state - 2]
+                                               : NULL;
+        while (edge && edge->chr != buf[i]) {
+            edge = edge->next;
+        }
+
+        state = edge ? edge->new_state : (buf[i] == cp->pattern.data[0]);
+    }
+
+    return size;
+}
+
+
+/* pass hands off the transport itself and rejects a nonempty preread buffer.
+ * Bound the consuming read before it takes bytes for the next listener. */
+static size_t
+ngx_stream_lua_pass_read_size(ngx_stream_lua_socket_tcp_upstream_t *u,
+    u_char *buf, size_t size)
+{
+    u_char            *p;
+    ssize_t            n;
+    ngx_connection_t  *c;
+
+    ngx_stream_lua_socket_compiled_pattern_t  *cp;
+
+    if (u->input_filter == ngx_stream_lua_socket_read_chunk
+        || u->input_filter == ngx_stream_lua_socket_read_any)
+    {
+        return ngx_min(size, u->rest);
+    }
+
+    cp = NULL;
+    if (u->input_filter == ngx_stream_lua_socket_read_line) {
+
+#ifdef NGX_STREAM_LUA_SOCKET_FT_LINE_TOO_LONG
+        /* The line filter consumes the first excess byte on a limit error. */
+        if (u->conf->max_line_size
+            && size > u->conf->max_line_size - u->line_bytes)
+        {
+            size = u->conf->max_line_size - u->line_bytes + 1;
+        }
+#endif
+
+    } else if (u->input_filter == ngx_stream_lua_socket_read_until) {
+        cp = u->input_filter_ctx;
+        if (u->length) {
+            size = u->rest > (size_t) cp->state
+                   ? ngx_min(size, u->rest - cp->state) : 1;
+        }
+
+    } else {
+        return size;
+    }
+
+    if (size == 1) {
+        return size;
+    }
+
+    c = u->peer.connection;
+#if (NGX_STREAM_SSL)
+    if (c->ssl) {
+        /* Let nginx handle TLS I/O, EOF, and retries when no plaintext is
+         * buffered. Once inside a record, inspect its remaining bytes. */
+        n = SSL_pending(c->ssl->connection);
+        if (n <= 0) {
+            return 1;
+        }
+
+        n = SSL_peek(c->ssl->connection, buf, (int) ngx_min(size, (size_t) n));
+
+    } else
+#endif
+    {
+        n = recv(c->fd, (char *) buf, size, MSG_PEEK);
+    }
+
+    if (n <= 0) {
+        /* Use the regular connection reader for EOF and error handling. */
+        return 1;
+    }
+
+    if (cp) {
+        return ngx_stream_lua_pass_delimiter_size(cp, buf, (size_t) n);
+    }
+
+    p = ngx_strlchr(buf, buf + n, LF);
+    return p ? (size_t) (p - buf + 1) : (size_t) n;
+}
+
+
 static ngx_int_t
 ngx_stream_lua_socket_tcp_read(ngx_stream_lua_request_t *r,
     ngx_stream_lua_socket_tcp_upstream_t *u)
@@ -3483,6 +3641,10 @@ ngx_stream_lua_socket_tcp_read(ngx_stream_lua_request_t *r,
 
         ngx_log_debug1(NGX_LOG_DEBUG_STREAM, r->connection->log, 0,
                        "stream lua tcp socket try to recv data %uz", size);
+
+        if (u->raw_downstream && u->conf->pass_connection) {
+            size = ngx_stream_lua_pass_read_size(u, b->last, size);
+        }
 
         n = c->recv(c, b->last, size);
 
@@ -3869,6 +4031,8 @@ ngx_stream_lua_socket_handoff(ngx_stream_lua_request_t *r,
 #if (NGX_STREAM_LUA_HAVE_PREREAD_PEEK)
     u->preread_snapshot = 0;
 #endif
+
+    ngx_stream_lua_restore_peek_buffer(r, u);
 
     b = r->connection->buffer;
     size = (size_t) ngx_buf_size(&u->buffer);
@@ -5014,6 +5178,7 @@ ngx_stream_lua_socket_tcp_unlink_raw_downstream(
 
     ctx->downstream = NULL;
     if (ctx->peek_needs_more_data) {
+        ngx_stream_lua_restore_peek_buffer(r, u);
         ctx->peek_needs_more_data = 0;
         r->connection->read->handler = ngx_stream_lua_request_handler;
 

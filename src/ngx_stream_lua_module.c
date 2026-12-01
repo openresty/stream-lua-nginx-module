@@ -598,6 +598,45 @@ ngx_module_t ngx_stream_lua_module = {
 };
 
 
+#if (nginx_version >= 1025005)
+static void
+ngx_stream_lua_init_pass_servers(ngx_cycle_t *cycle,
+    ngx_stream_core_main_conf_t *cmcf)
+{
+    ngx_uint_t                    i, n;
+    ngx_module_t                 *module;
+    ngx_stream_core_srv_conf_t  **servers;
+    ngx_stream_lua_srv_conf_t    *lscf;
+
+    /* ngx_stream_pass_module has no public header. A configured static
+     * or variable destination occupies one of these two fields. */
+    struct {
+        ngx_addr_t                  *addr;
+        ngx_stream_complex_value_t  *addr_value;
+    } pass;
+
+    for (i = 0; cycle->modules[i]; i++) {
+        module = cycle->modules[i];
+        if (module->type != NGX_STREAM_MODULE
+            || ngx_strcmp(module->name, "ngx_stream_pass_module") != 0)
+        {
+            continue;
+        }
+
+        servers = cmcf->servers.elts;
+        for (n = 0; n < cmcf->servers.nelts; n++) {
+            ngx_memcpy(&pass, servers[n]->ctx->srv_conf[module->ctx_index],
+                       sizeof(pass));
+            lscf = servers[n]->ctx->srv_conf[ngx_stream_lua_module.ctx_index];
+            lscf->pass_connection = (pass.addr || pass.addr_value);
+        }
+
+        break;
+    }
+}
+#endif
+
+
 static ngx_int_t
 ngx_stream_lua_init(ngx_conf_t *cf)
 {
@@ -622,6 +661,10 @@ ngx_stream_lua_init(ngx_conf_t *cf)
     cmcf = ngx_stream_conf_get_module_main_conf(cf, ngx_stream_core_module);
 
     if (lmcf->requires_preread) {
+#if (nginx_version >= 1025005)
+        ngx_stream_lua_init_pass_servers(cf->cycle, cmcf);
+#endif
+
         h = ngx_array_push(&cmcf->phases[NGX_STREAM_PREREAD_PHASE].handlers);
         if (h == NULL) {
             return NGX_ERROR;
