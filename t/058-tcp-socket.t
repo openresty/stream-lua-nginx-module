@@ -3303,6 +3303,7 @@ GC cycle done
         end
 
         -- receive http body
+        local chunks = {}
         while true do
             local data, err = sock:receiveany(1024)
             if err then
@@ -3311,15 +3312,15 @@ GC cycle done
                 end
                 break
             end
-            ngx.say(data)
+
+            chunks[#chunks + 1] = data
         end
 
+        ngx.say(table.concat(chunks))
         sock:close()
     }
 --- stream_response
-1
-22
-hello world
+122hello world
 --- no_error_log
 [error]
 --- error_log
@@ -3440,15 +3441,20 @@ bad argument #2 to '?' (bad max argument)
             end
         end
 
-        local data, err = sock:receiveany(128)
-        if err then
-            if err ~= 'closed' then
-                ngx.say('unexpected err: ', err)
+        local chunks = {}
+        while true do
+            local data, err = sock:receiveany(128)
+            if err then
+                if err ~= 'closed' then
+                    ngx.say('unexpected err: ', err)
+                end
+                break
             end
-        else
-            ngx.say(data)
+
+            chunks[#chunks + 1] = data
         end
 
+        ngx.say(table.concat(chunks))
         sock:close()
     }
 --- stream_response
@@ -3505,6 +3511,7 @@ lua tcp socket calling receiveany() method to read at most 128 bytes
             end
         end
 
+        local chunks = {}
         while true do
             local data, err = sock:receiveany(7)
             if err then
@@ -3514,15 +3521,20 @@ lua tcp socket calling receiveany() method to read at most 128 bytes
                 break
 
             else
-                ngx.say(data)
+                if #data > 7 then
+                    ngx.say('received too much data: ', #data)
+                    return
+                end
+
+                chunks[#chunks + 1] = data
             end
         end
 
+        ngx.say(table.concat(chunks))
         sock:close()
     }
 --- stream_response
-hello w
-orld
+hello world
 --- no_error_log
 [error]
 --- error_log

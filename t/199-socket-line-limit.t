@@ -140,6 +140,9 @@ partial: ab
 
 
 === TEST 5: the default accepts a line longer than 64k
+Allow for one-byte reads and writes under mockeagain.
+--- log_level: notice
+--- timeout: 30
 --- stream_config
     server {
         listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;

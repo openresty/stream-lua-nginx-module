@@ -21,7 +21,8 @@ __DATA__
 
                 local function sem_wait()
 
-                    local ok, err = sem:wait(10)
+                    -- Wake periodically to observe worker shutdown.
+                    local ok, err = sem:wait(0.1)
                     if not ok then
                         ngx.log(ngx.ERR, "err: ", err)
                     else
