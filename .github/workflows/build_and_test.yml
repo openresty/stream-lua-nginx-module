@@ -183,10 +183,11 @@ jobs:
             export ASAN_OPTIONS="detect_leaks=0,halt_on_error=1,log_exe_name=true,log_path=$PWD/asan-logs/asan"
             export TEST_NGINX_TIMEOUT=10
             export TEST_NGINX_GC_STRESS=1
-            # Some tests preload mockeagain themselves. Keep the ASan runtime first.
+            # Keep libasan first when socket tests add mockeagain to nginx.
+            # The HUP readiness probe runs curl and must not inherit this preload.
             libasan=$(ldd "$TEST_NGINX_BINARY" | awk '$1 ~ /^libasan\.so/ {print $3}')
             test -f "$libasan"
-            export LD_PRELOAD="$libasan:$mockeagain_so"
+            export TEST_NGINX_LD_PRELOAD="$libasan"
           fi
           prove_flags=(-j"$JOBS" -I. -It/lib -Itest-nginx/inc -Itest-nginx/lib)
           prove "${prove_flags[@]}" -r t/

@@ -1,21 +1,4 @@
-BEGIN {
-    if (!defined $ENV{LD_PRELOAD}) {
-        $ENV{LD_PRELOAD} = '';
-    }
-
-    if ($ENV{LD_PRELOAD} !~ /\bmockeagain\.so\b/) {
-        $ENV{LD_PRELOAD} = "mockeagain.so $ENV{LD_PRELOAD}";
-    }
-
-    if ($ENV{MOCKEAGAIN} eq 'r') {
-        $ENV{MOCKEAGAIN} = 'rw';
-
-    } else {
-        $ENV{MOCKEAGAIN} = 'w';
-    }
-
-    $ENV{TEST_NGINX_EVENT_TYPE} = 'poll';
-}
+use t::Mockeagain;
 
 use Test::Nginx::Socket::Lua::Stream;
 
