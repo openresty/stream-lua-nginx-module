@@ -22,6 +22,7 @@ BEGIN {
 
 use Test::Nginx::Socket::Lua::Stream;
 use t::StapThread;
+use t::DNS;
 
 our $GCScript = $t::StapThread::GCScript;
 our $StapScript = $t::StapThread::StapScript;
@@ -34,10 +35,16 @@ if (defined $ENV{TEST_NGINX_SKIP_COSOCKET_LOG_TEST}) {
     plan tests => repeat_each() * (blocks() * 4 + 8);
 }
 
-our $HtmlDir = html_dir;
+our $Upstream = 'localhost:' . server_port() . '(127.0.0.1)';
 
-$ENV{TEST_NGINX_MEMCACHED_PORT} ||= 11211;
 $ENV{TEST_NGINX_RESOLVER} ||= '8.8.8.8';
+
+add_block_preprocessor(sub {
+    my ($block) = @_;
+    $block->set_value("stream_config", "resolver $t::DNS::Resolver ipv6=off;");
+    $block->set_value("udp_listen", '$TEST_NGINX_RAND_PORT_1');
+    $block->set_value("udp_reply", \&t::DNS::reply);
+});
 
 log_level("debug");
 no_long_string();
@@ -49,7 +56,6 @@ __DATA__
 === TEST 1: lua_socket_connect_timeout only
 --- stream_server_config
     lua_socket_connect_timeout 100ms;
-    resolver $TEST_NGINX_RESOLVER ipv6=off;
     resolver_timeout 3s;
     content_by_lua_block {
         local sock = ngx.socket.tcp()
@@ -72,10 +78,9 @@ lua tcp socket connect timeout: 100
 === TEST 2: lua_socket_read_timeout only
 --- stream_server_config
     lua_socket_read_timeout 100ms;
-    resolver $TEST_NGINX_RESOLVER ipv6=off;
     content_by_lua_block {
         local sock = ngx.socket.tcp()
-        local ok, err = sock:connect("localhost", $TEST_NGINX_MEMCACHED_PORT)
+        local ok, err = sock:connect("localhost", $TEST_NGINX_SERVER_PORT)
         if not ok then
             ngx.say("failed to connect: ", err)
             return
@@ -94,21 +99,22 @@ lua tcp socket connect timeout: 100
 --- stream_response
 connected: 1
 failed to receive: timeout
---- error_log
-lua tcp socket read timeout: 100
-lua tcp socket connect timeout: 60000
-lua tcp socket read timed out
-stream lua tcp socket read timed out, upstream: localhost:11211(127.0.0.1)
+--- error_log eval
+[
+    "lua tcp socket read timeout: 100",
+    "lua tcp socket connect timeout: 60000",
+    "lua tcp socket read timed out",
+    "stream lua tcp socket read timed out, upstream: $::Upstream",
+]
 
 
 
 === TEST 3: lua_socket_send_timeout only
 --- stream_server_config
     lua_socket_send_timeout 100ms;
-    resolver $TEST_NGINX_RESOLVER ipv6=off;
     content_by_lua_block {
         local sock = ngx.socket.tcp()
-        local ok, err = sock:connect("localhost", $TEST_NGINX_MEMCACHED_PORT)
+        local ok, err = sock:connect("localhost", $TEST_NGINX_SERVER_PORT)
         if not ok then
             ngx.say("failed to connect: ", err)
             return
@@ -127,17 +133,18 @@ stream lua tcp socket read timed out, upstream: localhost:11211(127.0.0.1)
 --- stream_response
 connected: 1
 failed to send: timeout
---- error_log
-lua tcp socket send timeout: 100
-lua tcp socket connect timeout: 60000
-stream lua tcp socket write timed out, upstream: localhost:11211(127.0.0.1)
+--- error_log eval
+[
+    "lua tcp socket send timeout: 100",
+    "lua tcp socket connect timeout: 60000",
+    "stream lua tcp socket write timed out, upstream: $::Upstream",
+]
 
 
 
 === TEST 4: re-connect after timed out
 --- stream_server_config
     lua_socket_connect_timeout 100ms;
-    resolver $TEST_NGINX_RESOLVER ipv6=off;
     resolver_timeout 3s;
     content_by_lua_block {
         local sock = ngx.socket.tcp()
@@ -170,10 +177,9 @@ stream lua tcp socket connect timed out, upstream: 127.0.0.2:12345(127.0.0.2)
 === TEST 5: re-send on the same object after a send timeout happens
 --- stream_server_config
     #lua_socket_send_timeout 100ms;
-    resolver $TEST_NGINX_RESOLVER ipv6=off;
     content_by_lua_block {
         local sock = ngx.socket.tcp()
-        local ok, err = sock:connect("localhost", $TEST_NGINX_MEMCACHED_PORT)
+        local ok, err = sock:connect("localhost", $TEST_NGINX_SERVER_PORT)
         if not ok then
             ngx.say("failed to connect: ", err)
             return
@@ -199,21 +205,22 @@ stream lua tcp socket connect timed out, upstream: 127.0.0.2:12345(127.0.0.2)
 connected: 1
 failed to send: timeout
 failed to send again: closed
---- error_log
-lua tcp socket send timeout: 100
-lua tcp socket connect timeout: 60000
-lua tcp socket write timed out
-stream lua tcp socket write timed out, upstream: localhost:11211(127.0.0.1)
+--- error_log eval
+[
+    "lua tcp socket send timeout: 100",
+    "lua tcp socket connect timeout: 60000",
+    "lua tcp socket write timed out",
+    "stream lua tcp socket write timed out, upstream: $::Upstream",
+]
 
 
 
 === TEST 6: read timeout on receive(N)
 --- stream_server_config
     lua_socket_read_timeout 100ms;
-    resolver $TEST_NGINX_RESOLVER ipv6=off;
     content_by_lua_block {
         local sock = ngx.socket.tcp()
-        local ok, err = sock:connect("localhost", $TEST_NGINX_MEMCACHED_PORT)
+        local ok, err = sock:connect("localhost", $TEST_NGINX_SERVER_PORT)
         if not ok then
             ngx.say("failed to connect: ", err)
             return
@@ -234,20 +241,21 @@ stream lua tcp socket write timed out, upstream: localhost:11211(127.0.0.1)
 --- stream_response
 connected: 1
 failed to receive: timeout
---- error_log
-lua tcp socket read timeout: 10
-lua tcp socket connect timeout: 60000
-stream lua tcp socket read timed out, upstream: localhost:11211(127.0.0.1)
+--- error_log eval
+[
+    "lua tcp socket read timeout: 10",
+    "lua tcp socket connect timeout: 60000",
+    "stream lua tcp socket read timed out, upstream: $::Upstream",
+]
 
 
 
 === TEST 7: keepalive lua_socket_read_timeout
 --- stream_server_config
     lua_socket_read_timeout 100ms;
-    resolver $TEST_NGINX_RESOLVER ipv6=off;
     content_by_lua_block {
         local sock = ngx.socket.tcp()
-        local ok, err = sock:connect("localhost", $TEST_NGINX_MEMCACHED_PORT)
+        local ok, err = sock:connect("localhost", $TEST_NGINX_SERVER_PORT)
         if not ok then
             ngx.say("failed to connect: ", err)
             return
@@ -256,8 +264,8 @@ stream lua tcp socket read timed out, upstream: localhost:11211(127.0.0.1)
         ngx.say("connected: ", ok)
         ngx.say("reusetime: ", sock:getreusedtimes())
 
-        sock:setkeepalive()
-        ok, err = sock:connect("localhost", $TEST_NGINX_MEMCACHED_PORT)
+        assert(sock:setkeepalive())
+        ok, err = sock:connect("localhost", $TEST_NGINX_SERVER_PORT)
         if not ok then
             ngx.say("failed to connect: ", err)
             return
@@ -280,21 +288,22 @@ reusetime: 0
 connected: 1
 reusetime: 1
 failed to receive: timeout
---- error_log
-lua tcp socket read timeout: 100
-lua tcp socket connect timeout: 60000
-lua tcp socket read timed out
-stream lua tcp socket read timed out, upstream: localhost:11211(127.0.0.1)
+--- error_log eval
+[
+    "lua tcp socket read timeout: 100",
+    "lua tcp socket connect timeout: 60000",
+    "lua tcp socket read timed out",
+    "stream lua tcp socket read timed out, upstream: $::Upstream",
+]
 
 
 
 === TEST 8: keepalive lua_socket_send_timeout only
 --- stream_server_config
     lua_socket_send_timeout 100ms;
-    resolver $TEST_NGINX_RESOLVER ipv6=off;
     content_by_lua_block {
         local sock = ngx.socket.tcp()
-        local ok, err = sock:connect("localhost", $TEST_NGINX_MEMCACHED_PORT)
+        local ok, err = sock:connect("localhost", $TEST_NGINX_SERVER_PORT)
         if not ok then
             ngx.say("failed to connect: ", err)
             return
@@ -303,8 +312,8 @@ stream lua tcp socket read timed out, upstream: localhost:11211(127.0.0.1)
         ngx.say("connected: ", ok)
         ngx.say("reusetime: ", sock:getreusedtimes())
 
-        sock:setkeepalive()
-         ok, err = sock:connect("localhost", $TEST_NGINX_MEMCACHED_PORT)
+        assert(sock:setkeepalive())
+        ok, err = sock:connect("localhost", $TEST_NGINX_SERVER_PORT)
         if not ok then
             ngx.say("failed to connect: ", err)
             return
@@ -327,7 +336,9 @@ reusetime: 0
 connected: 1
 reusetime: 1
 failed to send: timeout
---- error_log
-lua tcp socket send timeout: 100
-lua tcp socket connect timeout: 60000
-stream lua tcp socket write timed out, upstream: localhost:11211(127.0.0.1)
+--- error_log eval
+[
+    "lua tcp socket send timeout: 100",
+    "lua tcp socket connect timeout: 60000",
+    "stream lua tcp socket write timed out, upstream: $::Upstream",
+]
