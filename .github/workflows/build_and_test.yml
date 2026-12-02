@@ -188,7 +188,12 @@ jobs:
             test -f "$libasan"
             export LD_PRELOAD="$libasan:$mockeagain_so"
           fi
-          prove -j"$JOBS" -I. -It/lib -Itest-nginx/inc -Itest-nginx/lib -r t/
+          prove_flags=(-j"$JOBS" -I. -It/lib -Itest-nginx/inc -Itest-nginx/lib)
+          prove "${prove_flags[@]}" -r t/
+          if [[ "$MOCKEAGAIN_MODE" == r ]]; then
+            unset TEST_NGINX_SKIP_COSOCKET_LOG_TEST
+            prove "${prove_flags[@]}" t/501-tcp-socket-timeout.t
+          fi
 
       - name: Check ASan reports
         if: ${{ !cancelled() && matrix.variant.asan == '1' }}
