@@ -1565,6 +1565,14 @@ ngx_stream_lua_flush_pending_output(ngx_stream_lua_request_t *r,
             ngx_del_timer(wev);
         }
 #endif
+
+        /* A drained flush must not keep waking a level-triggered writer. */
+        if (wev->ready && !wev->delayed
+            && ngx_handle_write_event(wev, 0) != NGX_OK)
+        {
+            c->error = 1;
+            return NGX_ERROR;
+        }
     }
 
     return NGX_OK;
