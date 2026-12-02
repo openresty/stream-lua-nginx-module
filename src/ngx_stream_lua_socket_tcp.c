@@ -4111,10 +4111,10 @@ ngx_stream_lua_socket_tcp_receive_retval_handler(ngx_stream_lua_request_t *r,
 {
     int                          n;
     ngx_int_t                    rc;
-    ngx_stream_lua_ctx_t        *ctx;
     ngx_event_t                 *ev;
+    ngx_stream_lua_ctx_t        *ctx;
+    ngx_stream_lua_loc_conf_t   *llcf;
 
-    ngx_stream_lua_loc_conf_t           *llcf;
     ngx_stream_lua_socket_compiled_pattern_t        *cp;
 
     ngx_log_debug0(NGX_LOG_DEBUG_STREAM, r->connection->log, 0,

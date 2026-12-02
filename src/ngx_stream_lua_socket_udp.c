@@ -289,8 +289,9 @@ ngx_stream_lua_socket_udp_bind(lua_State *L)
     text = (u_char *) luaL_checklstring(L, 2, &len);
     if (n == 3) {
         port = luaL_checkinteger(L, 3);
-        if (port <= 0 || port > 65535)
+        if (port <= 0 || port > 65535) {
             return luaL_error(L, "bad port number: %d", port);
+        }
     }
 
     local = ngx_stream_lua_parse_addr(L, text, len, port);

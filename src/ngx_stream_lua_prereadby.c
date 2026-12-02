@@ -172,6 +172,7 @@ ngx_stream_lua_preread_may_pass(ngx_stream_session_t *s,
         if (sa->sa_family == AF_INET6) {
             wildcard = ((ngx_stream_in6_addr_t *) port->addrs)[i]
                        .conf.virtual_names;
+
         } else
 #endif
         {
