@@ -3054,7 +3054,9 @@ ngx_stream_lua_rd_check_broken_connection(ngx_stream_lua_request_t *r)
         return;
     }
 
-    if (ctx->on_abort_co_ctx == NULL || rc == NGX_STREAM_INTERNAL_SERVER_ERROR) {
+    if (ctx->on_abort_co_ctx == NULL
+        || rc == NGX_STREAM_INTERNAL_SERVER_ERROR)
+    {
         r->connection->error = 1;
         ngx_stream_lua_request_cleanup(ctx, 0);
         ngx_stream_lua_finalize_request(r, rc);
