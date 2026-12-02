@@ -7,7 +7,7 @@ our $StapScript = $t::StapThread::StapScript;
 
 repeat_each(2);
 
-plan tests => repeat_each() * (blocks() * 4);
+plan tests => repeat_each() * (blocks() * 4 + 3);
 
 $ENV{TEST_NGINX_RESOLVER} ||= '8.8.8.8';
 $ENV{TEST_NGINX_MEMCACHED_PORT} ||= '11211';
@@ -278,8 +278,14 @@ exiting the user thread
 
 
 === TEST 5: exit in user thread (entry thread is still pending on the DNS resolver for ngx.socket.tcp)
+--- stream_config
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 udp;
+        # Leave the DNS query pending until the coroutine exits.
+        content_by_lua_block { }
+    }
 --- stream_server_config
-    resolver 127.0.0.2:12345;
+    resolver 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
     resolver_timeout 12s;
     content_by_lua_block {
         function f()
@@ -364,15 +370,25 @@ free request
 before
 hello in thread
 after
+--- wait: 0.05
+--- error_log
+resolve name done:
 --- no_error_log
 [error]
 
 
 
 === TEST 6: exit in user thread (entry thread is still pending on the DNS resolver for ngx.socket.udp)
+--- stream_config
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 udp;
+        # Leave the DNS query pending until the coroutine exits.
+        content_by_lua_block { }
+    }
 --- stream_server_config
-    resolver 127.0.0.2:12345;
-    resolver_timeout 12s;
+    resolver 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+    # Exercise cancellation inside the 300 ms lazy timer window.
+    resolver_timeout 250ms;
     content_by_lua_block {
         function f()
             ngx.say("hello in thread")
@@ -406,7 +422,7 @@ F(ngx_resolve_name) {
 }
 
 M(timer-add) {
-    if ($arg2 == 12000 || $arg2 == 1) {
+    if ($arg2 == 250 || $arg2 == 1) {
         timers[$arg1] = $arg2
         printf("add timer %d\n", $arg2)
     }
@@ -414,12 +430,12 @@ M(timer-add) {
 
 M(timer-del) {
     tm = timers[$arg1]
-    if (tm == 12000 || tm == 1) {
+    if (tm == 250 || tm == 1) {
         printf("delete timer %d\n", tm)
         delete timers[$arg1]
     }
     /*
-    if (tm == 12000) {
+    if (tm == 250) {
         print_ubacktrace()
     }
     */
@@ -427,7 +443,7 @@ M(timer-del) {
 
 M(timer-expire) {
     tm = timers[$arg1]
-    if (tm == 12000 || tm == 1) {
+    if (tm == 250 || tm == 1) {
         printf("expire timer %d\n", timers[$arg1])
         delete timers[$arg1]
     }
@@ -443,12 +459,12 @@ create 2 in 1
 spawn user thread 2 in 1
 add timer 1
 resolving agentzh.org
-add timer 12000
+add timer 250
 expire timer 1
 terminate 2: ok
 delete thread 2
 lua udp resolve cleanup
-delete timer 12000
+delete timer 250
 delete thread 1
 free request
 
@@ -456,6 +472,10 @@ free request
 before
 hello in thread
 after
+--- wait: 0.05
+--- error_log
+event timer add: -1: 0:
+resolve name done:
 --- no_error_log
 [error]
 

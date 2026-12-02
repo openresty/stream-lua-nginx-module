@@ -7809,8 +7809,15 @@ ngx_stream_lua_tcp_resolve_cleanup(void *data)
         return;
     }
 
-    /* postpone free the rctx in the handler */
+    /* A resolver callback may still be walking the list of waiters. */
+    u->resolved->ctx = NULL;
     rctx->handler = ngx_resolve_name_done;
+
+    if (rctx->event && rctx->event->timer_set) {
+        /* Bypass the lazy timer update when the old deadline is near. */
+        ngx_del_timer(rctx->event);
+        ngx_add_timer(rctx->event, 0);
+    }
 }
 
 
