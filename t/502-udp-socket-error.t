@@ -12,7 +12,6 @@ if (defined $ENV{TEST_NGINX_SKIP_COSOCKET_LOG_TEST}) {
 
 our $HtmlDir = html_dir;
 
-$ENV{TEST_NGINX_MEMCACHED_PORT} ||= 11211;
 $ENV{TEST_NGINX_RESOLVER} ||= '8.8.8.8';
 
 #log_level 'warn';
@@ -72,16 +71,20 @@ qr/recv\(\) failed \(\d+: Connection refused\), upstream: localhost:\d+\(127.0.0
 
 
 === TEST 2: recv timeout
---- stream_server_config
-    resolver $TEST_NGINX_RESOLVER ipv6=off;
+--- stream_config
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1 udp;
+        content_by_lua_block { }
+    }
 
+--- stream_server_config
     content_by_lua_block {
-        local port = $TEST_NGINX_MEMCACHED_PORT
+        local port = $TEST_NGINX_RAND_PORT_1
 
         local sock = ngx.socket.udp()
         sock:settimeout(100) -- 100 ms
 
-        local ok, err = sock:setpeername("localhost", port)
+        local ok, err = sock:setpeername("127.0.0.1", port)
         if not ok then
             ngx.say("failed to connect: ", err)
             return
@@ -104,8 +107,8 @@ qr/recv\(\) failed \(\d+: Connection refused\), upstream: localhost:\d+\(127.0.0
 --- stream_response
 connected: 1
 failed to receive: timeout
---- error_log
-lua udp socket read timed out, upstream: localhost:11211(127.0.0.1), 
+--- error_log eval
+qr/lua udp socket read timed out, upstream: 127\.0\.0\.1:\d+\(127\.0\.0\.1\)/
 
 
 

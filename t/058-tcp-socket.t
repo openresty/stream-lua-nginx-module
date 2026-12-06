@@ -183,8 +183,8 @@ attempt to send data on a closed socket:
     resolver_timeout 3s;
     content_by_lua_block {
         local sock = ngx.socket.tcp()
-        local port = 80
-        local ok, err = sock:connect("agentzh.org", port)
+        local port = $TEST_NGINX_SERVER_PORT
+        local ok, err = sock:connect("localhost", port)
         if not ok then
             ngx.say("failed to connect: ", err)
             return
@@ -192,7 +192,7 @@ attempt to send data on a closed socket:
 
         ngx.say("connected: ", ok)
 
-        local req = "GET / HTTP/1.0\r\nHost: agentzh.org\r\nConnection: close\r\n\r\n"
+        local req = "GET / HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n"
         -- req = "OK"
 
         local bytes, err = sock:send(req)
@@ -222,7 +222,7 @@ attempt to send data on a closed socket:
 
 --- stream_response_like
 connected: 1
-request sent: 56
+request sent: 54
 first line received: HTTP\/1\.1 200 OK
 second line received: (?:Date|Server): .*?
 --- no_error_log
