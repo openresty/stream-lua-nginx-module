@@ -241,6 +241,10 @@ ngx_stream_lua_proxy_ssl_cert_handler(ngx_ssl_conn_t *ssl_conn, void *data)
     ngx_reusable_connection(c, 0);
 
     s = c->data;
+    lscf = ngx_stream_get_module_srv_conf(s, ngx_stream_lua_module);
+    if (lscf->ups.proxy_ssl_cert_handler == NULL) {
+        return 1;
+    }
 
     r = ngx_stream_lua_create_fake_request(s);
     if (r == NULL) {
@@ -274,8 +278,6 @@ ngx_stream_lua_proxy_ssl_cert_handler(ngx_ssl_conn_t *ssl_conn, void *data)
         ngx_ssl_error(NGX_LOG_ALERT, c->log, 0, "SSL_set_ex_data() failed");
         goto failed;
     }
-
-    lscf = ngx_stream_lua_get_module_srv_conf(r, ngx_stream_lua_module);
 
     /* TODO honor lua_code_cache off */
     L = ngx_stream_lua_get_lua_vm(r, NULL);
