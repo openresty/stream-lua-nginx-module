@@ -39,7 +39,9 @@ our $DSTRootCertificate = read_file("t/cert/root-ca.crt");
 our $LocalRootCertificate = read_file("t/cert/test2.crt");
 our $TestCertificate = read_file("t/cert/test.crt");
 our $TestCertificateKey = read_file("t/cert/test.key");
-our $TestCRL = read_file("t/cert/test.crl");
+# Use a CA-issued leaf: OpenSSL may skip revocation of a trust anchor.
+our $TestCRL = read_file("t/cert/test-crl.crl");
+our $TestCRLCertificate = read_file("t/cert/test-crl.crt");
 
 our $LocalTLSServer = <<'END_NGINX';
     server {
@@ -1809,7 +1811,7 @@ SSL reused session
 --- stream_config
     server {
         listen unix:$TEST_NGINX_HTML_DIR/nginx.sock ssl;
-        ssl_certificate ../html/test.crt;
+        ssl_certificate ../html/test-crl.crt;
         ssl_certificate_key ../html/test.key;
 
         content_by_lua_block {
@@ -1825,7 +1827,7 @@ SSL reused session
 --- stream_server_config
     resolver $TEST_NGINX_RESOLVER ipv6=off;
     lua_ssl_crl ../html/test.crl;
-    lua_ssl_trusted_certificate ../html/test.crt;
+    lua_ssl_trusted_certificate ../html/test2.crt;
     lua_socket_log_errors off;
 
     content_by_lua_block {
@@ -1874,24 +1876,18 @@ SSL reused session
         collectgarbage()
     }
 
---- stream_response eval
-# Since nginx version 1.19.1, invalidity date is considerd a non-critical CRL
-# entry extension, in other words, revoke still works even if CRL has expired.
-$Test::Nginx::Util::NginxVersion >= 1.019001 ?
-
-"connected: 1
+--- stream_response
+connected: 1
 failed to do SSL handshake: 23: certificate revoked
-failed to send stream request: closed\n" :
-
-"connected: 1
-failed to do SSL handshake: 12: CRL has expired
-failed to send stream request: closed\n";
+failed to send stream request: closed
 
 --- user_files eval
 ">>> test.key
 $::TestCertificateKey
->>> test.crt
-$::TestCertificate
+>>> test-crl.crt
+$::TestCRLCertificate
+>>> test2.crt
+$::LocalRootCertificate
 >>> test.crl
 $::TestCRL"
 
