@@ -26,6 +26,28 @@ our $servers = qq{
     }
 };
 
+our $listeners = qq{
+    proxy_ssl on;
+    proxy_ssl_server_name on;
+    proxy_ssl_name origin.test;
+
+    server { listen unix:$proxy.a; proxy_pass dynamic; }
+    server { listen unix:$proxy.b; proxy_pass dynamic; }
+    server {
+        listen unix:$proxy.c;
+        proxy_ssl_ciphers DEFAULT;
+        proxy_pass dynamic;
+    }
+};
+our $probe = qq{content_by_lua_block {
+    for _, listener in ipairs({"a", "b", "c", "a", "c"}) do
+        local s = ngx.socket.tcp()
+        assert(s:connect("unix:$proxy." .. listener))
+        ngx.print(assert(s:receive("*a")))
+        s:close()
+    end
+}};
+
 repeat_each(1);
 plan tests => repeat_each() * blocks() * 3;
 no_long_string();
@@ -117,5 +139,23 @@ qq{content_by_lua_block {
 }}
 --- stream_response chomp
 ......
+--- no_error_log
+[error]
+
+
+=== TEST 4: TLSv1.2 shares sessions only across servers with the same TLS context
+--- stream_config eval: $::servers . "proxy_ssl_protocols TLSv1.2;" . $::listeners
+--- stream_server_config eval: $::probe
+--- stream_response chomp
+.r.rr
+--- no_error_log
+[error]
+
+
+=== TEST 5: TLSv1.3 shares sessions only across servers with the same TLS context
+--- stream_config eval: $::servers . "proxy_ssl_protocols TLSv1.3;" . $::listeners
+--- stream_server_config eval: $::probe
+--- stream_response chomp
+.r.rr
 --- no_error_log
 [error]

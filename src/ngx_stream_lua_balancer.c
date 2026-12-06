@@ -661,7 +661,7 @@ ngx_stream_lua_balancer_ssl_save(ngx_connection_t *c)
 
 static void
 ngx_stream_lua_balancer_ssl_restore(ngx_peer_connection_t *pc,
-    ngx_stream_lua_balancer_ssl_cache_t *cache, void *conf, ngx_str_t *name,
+    ngx_stream_lua_balancer_ssl_cache_t *cache, ngx_str_t *name,
     ngx_str_t *alpn)
 {
     u_char                              *p;
@@ -694,7 +694,7 @@ ngx_stream_lua_balancer_ssl_restore(ngx_peer_connection_t *pc,
     parts[3] = *name;
     parts[4] = *alpn;
 
-    len = sizeof(ctx) + sizeof(conf);
+    len = sizeof(ctx);
     for (i = 0; i < sizeof(parts) / sizeof(ngx_str_t); i++) {
         len += sizeof(size_t) + parts[i].len;
     }
@@ -708,7 +708,6 @@ ngx_stream_lua_balancer_ssl_restore(ngx_peer_connection_t *pc,
     peer->key.len = len;
     peer->key.data = (u_char *) (peer + 1);
     p = ngx_cpymem(peer->key.data, &ctx, sizeof(ctx));
-    p = ngx_cpymem(p, &conf, sizeof(conf));
 
     for (i = 0; i < sizeof(parts) / sizeof(ngx_str_t); i++) {
         p = ngx_cpymem(p, &parts[i].len, sizeof(size_t));
@@ -809,8 +808,8 @@ ngx_stream_lua_balancer_set_session(ngx_peer_connection_t *pc, void *data)
         alpn.len = alpn_len;
 #endif
 
-        ngx_stream_lua_balancer_ssl_restore(pc, cache, s->srv_conf,
-                                            &s->upstream->ssl_name, &alpn);
+        ngx_stream_lua_balancer_ssl_restore(pc, cache, &s->upstream->ssl_name,
+                                            &alpn);
 
         return NGX_OK;
     }
