@@ -276,6 +276,7 @@ STREAM_LUA_SRCS=" \
                 $ngx_addon_dir/src/ngx_stream_lua_logby.c \
                 $ngx_addon_dir/src/ngx_stream_lua_prereadby.c \
                 $ngx_addon_dir/src/ngx_stream_lua_semaphore.c \
+                $ngx_addon_dir/src/ngx_stream_lua_resolver.c \
                 $ngx_addon_dir/src/ngx_stream_lua_ssl_client_helloby.c \
                 $ngx_addon_dir/src/ngx_stream_lua_ssl_certby.c \
                 $ngx_addon_dir/src/ngx_stream_lua_proxy_ssl_certby.c \
