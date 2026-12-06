@@ -1368,6 +1368,7 @@ ngx_stream_lua_merge_srv_conf(ngx_conf_t *cf, void *parent, void *child)
 static ngx_int_t
 ngx_stream_lua_set_ssl(ngx_conf_t *cf, ngx_stream_lua_srv_conf_t *lscf)
 {
+    ngx_int_t            verify_depth;
     ngx_pool_cleanup_t  *cln;
 
     lscf->ssl = ngx_pcalloc(cf->pool, sizeof(ngx_ssl_t));
@@ -1423,10 +1424,15 @@ ngx_stream_lua_set_ssl(ngx_conf_t *cf, ngx_stream_lua_srv_conf_t *lscf)
         return NGX_ERROR;
     }
 
-    if (lscf->ssl_trusted_certificate.len
-        && ngx_ssl_trusted_certificate(cf, lscf->ssl,
-                                       &lscf->ssl_trusted_certificate,
-                                       lscf->ssl_verify_depth)
+    /* Install the verify callback even for a per-socket trust store.
+     * The cosocket reports the verification result after the handshake. */
+    verify_depth = lscf->ssl_trusted_certificate.len
+                   ? (ngx_int_t) lscf->ssl_verify_depth
+                   : SSL_CTX_get_verify_depth(lscf->ssl->ctx);
+
+    if (ngx_ssl_trusted_certificate(cf, lscf->ssl,
+                                    &lscf->ssl_trusted_certificate,
+                                    verify_depth)
         != NGX_OK)
     {
         return NGX_ERROR;

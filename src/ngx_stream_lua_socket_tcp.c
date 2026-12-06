@@ -2164,6 +2164,11 @@ new_ssl_name:
         u->ssl_trusted_store = NULL;
     }
 
+    if (u->ssl_verify) {
+        SSL_set_verify(c->ssl->connection, SSL_VERIFY_PEER,
+                       SSL_CTX_get_verify_callback(u->conf->ssl->ctx));
+    }
+
     rc = ngx_ssl_handshake(c);
 
     dd("ngx_ssl_handshake returned %d", (int) rc);
