@@ -20,6 +20,7 @@
 
 
 #include "ngx_stream_lua_directive.h"
+#include "ngx_stream_lua_socket_tcp.h"
 #include "ngx_stream_lua_contentby.h"
 #include "ngx_stream_lua_util.h"
 #include "ngx_stream_lua_initby.h"
@@ -40,7 +41,12 @@
 #include "ngx_stream_lua_prereadby.h"
 
 
-#if !defined(OPENSSL_VERSION_NUMBER) || OPENSSL_VERSION_NUMBER > 0x101010afL
+/*
+ * BoringSSL always reports OPENSSL_VERSION_NUMBER as 1.1.1, but does provide
+ * SSL_CTX_set_keylog_callback()
+ */
+#if !defined(OPENSSL_VERSION_NUMBER) || OPENSSL_VERSION_NUMBER > 0x101010afL \
+    || defined(OPENSSL_IS_BORINGSSL)
 #define HAVE_SSL_KEY_LOG 1
 #endif
 
@@ -76,6 +82,11 @@ static char *ngx_stream_lua_malloc_trim(ngx_conf_t *cf, ngx_command_t *cmd,
 #if (NGX_PCRE2)
 extern void ngx_stream_lua_regex_cleanup(void *data);
 #endif
+
+
+static ngx_conf_num_bounds_t  ngx_stream_lua_pool_size_bounds = {
+    ngx_conf_check_num_bounds, 0, NGX_STREAM_LUA_SOCKET_POOL_MAX_SIZE
+};
 
 
 static ngx_conf_post_t  ngx_stream_lua_lowat_post =
@@ -363,13 +374,29 @@ static ngx_command_t ngx_stream_lua_cmds[] = {
       offsetof(ngx_stream_lua_srv_conf_t, buffer_size),
       NULL },
 
+    { ngx_string("lua_socket_max_line_size"),
+      NGX_STREAM_MAIN_CONF|NGX_STREAM_SRV_CONF
+          |NGX_CONF_TAKE1,
+      ngx_conf_set_size_slot,
+      NGX_STREAM_SRV_CONF_OFFSET,
+      offsetof(ngx_stream_lua_srv_conf_t, max_line_size),
+      NULL },
+
+    { ngx_string("lua_socket_line_read_timeout"),
+      NGX_STREAM_MAIN_CONF|NGX_STREAM_SRV_CONF
+          |NGX_CONF_TAKE1,
+      ngx_conf_set_msec_slot,
+      NGX_STREAM_SRV_CONF_OFFSET,
+      offsetof(ngx_stream_lua_srv_conf_t, line_read_timeout),
+      NULL },
+
     { ngx_string("lua_socket_pool_size"),
       NGX_STREAM_MAIN_CONF|NGX_STREAM_SRV_CONF
           |NGX_CONF_TAKE1,
       ngx_conf_set_num_slot,
       NGX_STREAM_SRV_CONF_OFFSET,
       offsetof(ngx_stream_lua_srv_conf_t, pool_size),
-      NULL },
+      &ngx_stream_lua_pool_size_bounds },
 
     { ngx_string("lua_socket_read_timeout"),
       NGX_STREAM_MAIN_CONF|NGX_STREAM_SRV_CONF
@@ -593,6 +620,187 @@ ngx_module_t ngx_stream_lua_module = {
 };
 
 
+#if (nginx_version >= 1025005)
+#if !(freenginx)
+/* Use the optional module's directive offset to read its merged flag. */
+static ngx_command_t *
+ngx_stream_lua_ssl_preread_flag(ngx_cycle_t *cycle, ngx_uint_t *index)
+{
+    ngx_uint_t      i;
+    ngx_module_t   *module;
+    ngx_command_t  *cmd;
+
+    for (i = 0; cycle->modules[i]; i++) {
+        module = cycle->modules[i];
+        if (module->type != NGX_STREAM_MODULE
+            || ngx_strcmp(module->name, "ngx_stream_ssl_preread_module") != 0)
+        {
+            continue;
+        }
+
+        for (cmd = module->commands; cmd->name.len; cmd++) {
+            if (cmd->set == ngx_conf_set_flag_slot
+                && cmd->conf == NGX_STREAM_SRV_CONF_OFFSET
+                && ngx_strcmp(cmd->name.data, "ssl_preread") == 0)
+            {
+                *index = module->ctx_index;
+                return cmd;
+            }
+        }
+
+        break;
+    }
+
+    return NULL;
+}
+
+
+static ngx_int_t
+ngx_stream_lua_has_sni_name(ngx_stream_core_srv_conf_t *cscf)
+{
+    ngx_uint_t                 i;
+    ngx_stream_server_name_t  *names;
+
+    /* ssl_preread skips virtual server lookup for an empty SNI name. */
+    names = cscf->server_names.elts;
+    for (i = 0; i < cscf->server_names.nelts; i++) {
+        if (names[i].name.len) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+
+static ngx_int_t
+ngx_stream_lua_add_pass_addrs(ngx_pool_t *pool, ngx_stream_conf_addr_t *addr,
+    ngx_uint_t preread_index, ngx_uint_t enabled_offset)
+{
+    u_char                       *conf;
+    ngx_uint_t                    n;
+    ngx_addr_t                   *listen;
+    ngx_stream_core_srv_conf_t  **servers;
+    ngx_stream_lua_srv_conf_t    *lscf;
+
+    servers = addr->servers.elts;
+    for (n = 0; n < addr->servers.nelts; n++) {
+        lscf = servers[n]->ctx->srv_conf[ngx_stream_lua_module.ctx_index];
+        if (lscf->pass_connection && ngx_stream_lua_has_sni_name(servers[n])) {
+            break;
+        }
+    }
+
+    if (n == addr->servers.nelts) {
+        return NGX_OK;
+    }
+
+    /* A later SNI lookup can select the pass server on this address. */
+    for (n = 0; n < addr->servers.nelts; n++) {
+        lscf = servers[n]->ctx->srv_conf[ngx_stream_lua_module.ctx_index];
+        conf = servers[n]->ctx->srv_conf[preread_index];
+        if (lscf->pass_connection || lscf->preread_handler == NULL
+            || !*(ngx_flag_t *) (conf + enabled_offset))
+        {
+            continue;
+        }
+
+        if (lscf->pass_addrs == NULL) {
+            lscf->pass_addrs = ngx_array_create(pool, 1, sizeof(ngx_addr_t));
+            if (lscf->pass_addrs == NULL) {
+                return NGX_ERROR;
+            }
+        }
+
+        listen = ngx_array_push(lscf->pass_addrs);
+        if (listen == NULL) {
+            return NGX_ERROR;
+        }
+
+        listen->sockaddr = addr->opt.sockaddr;
+        listen->socklen = addr->opt.socklen;
+    }
+
+    return NGX_OK;
+}
+#endif
+
+
+static ngx_int_t
+ngx_stream_lua_init_pass_servers(ngx_cycle_t *cycle,
+    ngx_stream_core_main_conf_t *cmcf)
+{
+    ngx_uint_t                    i, n;
+    ngx_module_t                 *module;
+    ngx_stream_core_srv_conf_t  **servers;
+    ngx_stream_lua_srv_conf_t    *lscf;
+
+#if !(freenginx)
+    ngx_uint_t                    p, preread_index;
+    ngx_command_t                *preread;
+    ngx_stream_conf_addr_t       *addrs;
+    ngx_stream_conf_port_t       *ports;
+#endif
+
+    /* ngx_stream_pass_module has no public header. A configured static
+     * or variable destination occupies one of these two fields. */
+    struct {
+        ngx_addr_t                  *addr;
+        ngx_stream_complex_value_t  *addr_value;
+    } pass;
+
+    for (i = 0; cycle->modules[i]; i++) {
+        module = cycle->modules[i];
+        if (module->type != NGX_STREAM_MODULE
+            || ngx_strcmp(module->name, "ngx_stream_pass_module") != 0)
+        {
+            continue;
+        }
+
+        servers = cmcf->servers.elts;
+        for (n = 0; n < cmcf->servers.nelts; n++) {
+            ngx_memcpy(&pass, servers[n]->ctx->srv_conf[module->ctx_index],
+                       sizeof(pass));
+            lscf = servers[n]->ctx->srv_conf[ngx_stream_lua_module.ctx_index];
+            lscf->pass_connection = (pass.addr || pass.addr_value);
+        }
+
+#if !(freenginx)
+        if (cmcf->ports == NULL) {
+            return NGX_OK;
+        }
+
+        preread = ngx_stream_lua_ssl_preread_flag(cycle, &preread_index);
+        if (preread == NULL) {
+            return NGX_OK;
+        }
+
+        ports = cmcf->ports->elts;
+        for (p = 0; p < cmcf->ports->nelts; p++) {
+            if (ports[p].type != SOCK_STREAM) {
+                continue;
+            }
+
+            addrs = ports[p].addrs.elts;
+            for (n = 0; n < ports[p].addrs.nelts; n++) {
+                if (addrs[n].servers.nelts > 1
+                    && ngx_stream_lua_add_pass_addrs(cycle->pool, &addrs[n],
+                                                     preread_index,
+                                                     preread->offset) != NGX_OK)
+                {
+                    return NGX_ERROR;
+                }
+            }
+        }
+#endif
+        break;
+    }
+
+    return NGX_OK;
+}
+#endif
+
+
 static ngx_int_t
 ngx_stream_lua_init(ngx_conf_t *cf)
 {
@@ -617,6 +825,12 @@ ngx_stream_lua_init(ngx_conf_t *cf)
     cmcf = ngx_stream_conf_get_module_main_conf(cf, ngx_stream_core_module);
 
     if (lmcf->requires_preread) {
+#if (nginx_version >= 1025005)
+        if (ngx_stream_lua_init_pass_servers(cf->cycle, cmcf) != NGX_OK) {
+            return NGX_ERROR;
+        }
+#endif
+
         h = ngx_array_push(&cmcf->phases[NGX_STREAM_PREREAD_PHASE].handlers);
         if (h == NULL) {
             return NGX_ERROR;
@@ -943,15 +1157,17 @@ ngx_stream_lua_create_srv_conf(ngx_conf_t *cf)
     conf->read_timeout = NGX_CONF_UNSET_MSEC;
     conf->send_lowat = NGX_CONF_UNSET_SIZE;
     conf->buffer_size = NGX_CONF_UNSET_SIZE;
+    conf->max_line_size = NGX_CONF_UNSET_SIZE;
+    conf->line_read_timeout = NGX_CONF_UNSET_MSEC;
     conf->pool_size = NGX_CONF_UNSET_UINT;
 
     conf->log_socket_errors = NGX_CONF_UNSET;
 
 #if (NGX_STREAM_SSL)
-
     conf->ssl_verify_depth = NGX_CONF_UNSET_UINT;
     conf->ssl_certificates = NGX_CONF_UNSET_PTR;
     conf->ssl_certificate_keys = NGX_CONF_UNSET_PTR;
+
     conf->srv.skip_openssl_default_verify = NGX_CONF_UNSET;
 
 #ifdef HAVE_LUA_PROXY_SSL
@@ -1197,6 +1413,12 @@ ngx_stream_lua_merge_srv_conf(ngx_conf_t *cf, void *parent, void *child)
                               prev->buffer_size,
                               (size_t) ngx_pagesize);
 
+    ngx_conf_merge_size_value(conf->max_line_size,
+                              prev->max_line_size, 0);
+
+    ngx_conf_merge_msec_value(conf->line_read_timeout,
+                              prev->line_read_timeout, 0);
+
     ngx_conf_merge_uint_value(conf->pool_size, prev->pool_size, 30);
 
     ngx_conf_merge_value(conf->log_socket_errors, prev->log_socket_errors, 1);
@@ -1224,6 +1446,7 @@ ngx_stream_lua_merge_srv_conf(ngx_conf_t *cf, void *parent, void *child)
 static ngx_int_t
 ngx_stream_lua_set_ssl(ngx_conf_t *cf, ngx_stream_lua_srv_conf_t *lscf)
 {
+    ngx_int_t            verify_depth;
     ngx_pool_cleanup_t  *cln;
 
     lscf->ssl = ngx_pcalloc(cf->pool, sizeof(ngx_ssl_t));
@@ -1279,10 +1502,15 @@ ngx_stream_lua_set_ssl(ngx_conf_t *cf, ngx_stream_lua_srv_conf_t *lscf)
         return NGX_ERROR;
     }
 
-    if (lscf->ssl_trusted_certificate.len
-        && ngx_ssl_trusted_certificate(cf, lscf->ssl,
-                                       &lscf->ssl_trusted_certificate,
-                                       lscf->ssl_verify_depth)
+    /* Install the verify callback even for a per-socket trust store.
+     * The cosocket reports the verification result after the handshake. */
+    verify_depth = lscf->ssl_trusted_certificate.len
+                   ? (ngx_int_t) lscf->ssl_verify_depth
+                   : SSL_CTX_get_verify_depth(lscf->ssl->ctx);
+
+    if (ngx_ssl_trusted_certificate(cf, lscf->ssl,
+                                    &lscf->ssl_trusted_certificate,
+                                    verify_depth)
         != NGX_OK)
     {
         return NGX_ERROR;
@@ -1351,6 +1579,9 @@ static ngx_int_t
 ngx_stream_lua_ssl_key_log(ngx_conf_t *cf, ngx_ssl_t *ssl, ngx_str_t *file)
 {
     ngx_fd_t                       fd;
+#if !(NGX_WIN32)
+    ngx_file_info_t                fi;
+#endif
     ngx_stream_lua_ssl_key_log_t  *ssl_key_log;
     ngx_pool_cleanup_t            *cln;
 
@@ -1370,12 +1601,34 @@ ngx_stream_lua_ssl_key_log(ngx_conf_t *cf, ngx_ssl_t *ssl, ngx_str_t *file)
      * append so that existing keylog file contents can be preserved
      */
     fd = ngx_open_file(file->data, NGX_FILE_APPEND, NGX_FILE_CREATE_OR_OPEN,
-                       NGX_FILE_DEFAULT_ACCESS);
+                       NGX_FILE_OWNER_ACCESS);
     if (fd == NGX_INVALID_FILE) {
         ngx_ssl_error(NGX_LOG_EMERG, ssl->log, 0, ngx_open_file_n
                       "(\"%V\") failed", file);
         return NGX_ERROR;
     }
+
+#if !(NGX_WIN32)
+    if (ngx_fd_info(fd, &fi) == NGX_FILE_ERROR) {
+        ngx_log_error(NGX_LOG_EMERG, ssl->log, ngx_errno,
+                      ngx_fd_info_n "(\"%V\") failed", file);
+        goto failed;
+    }
+
+    if (fi.st_uid != geteuid()) {
+        ngx_log_error(NGX_LOG_EMERG, ssl->log, 0,
+                      "the SSL key log file \"%V\" must be owned by the "
+                      "nginx master process user", file);
+        goto failed;
+    }
+
+    if (ngx_file_access(&fi) & ~NGX_FILE_OWNER_ACCESS) {
+        ngx_log_error(NGX_LOG_EMERG, ssl->log, 0,
+                      "the SSL key log file \"%V\" must have owner-only "
+                      "permissions", file);
+        goto failed;
+    }
+#endif
 
     ssl_key_log = ngx_palloc(cf->pool, sizeof(ngx_stream_lua_ssl_key_log_t));
     if (ssl_key_log == NULL) {
@@ -1407,6 +1660,17 @@ ngx_stream_lua_ssl_key_log(ngx_conf_t *cf, ngx_ssl_t *ssl, ngx_str_t *file)
     SSL_CTX_set_keylog_callback(ssl->ctx, key_log_callback);
 
     return NGX_OK;
+
+#if !(NGX_WIN32)
+failed:
+
+    if (ngx_close_file(fd) == NGX_FILE_ERROR) {
+        ngx_log_error(NGX_LOG_ALERT, ssl->log, ngx_errno,
+                      ngx_close_file_n "(\"%V\") failed", file);
+    }
+
+    return NGX_ERROR;
+#endif
 }
 #endif
 

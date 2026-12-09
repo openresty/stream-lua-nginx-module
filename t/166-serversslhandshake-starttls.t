@@ -201,3 +201,105 @@ client done sleeping
 
 --- no_error_log
 [alert]
+
+
+
+=== TEST 3: peek reports busy while a preread server handshake is pending
+--- stream_config
+    lua_shared_dict handshake_state 64k;
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        ssl_certificate ../../cert/test.crt;
+        ssl_certificate_key ../../cert/test.key;
+
+        preread_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            local handshake = ngx.thread.spawn(function()
+                return assert(sock:serversslhandshake())
+            end)
+
+            local data, err = sock:peek(0)
+            assert(ngx.shared.handshake_state:set("checked", true))
+            assert(data == nil and err == "socket busy connecting", err)
+            assert(ngx.thread.wait(handshake))
+            ngx.ctx.sock = sock
+        }
+
+        content_by_lua_block {
+            local sock = ngx.ctx.sock
+            assert(sock:receive(4) == "ping")
+            assert(sock:send("handshake completed\n"))
+        }
+    }
+--- stream_server_config
+    content_by_lua_block {
+        ngx.shared.handshake_state:delete("checked")
+        local sock = ngx.socket.tcp()
+        assert(sock:connect("127.0.0.1", $TEST_NGINX_RAND_PORT_1))
+        local deadline = ngx.now() + 2
+        while not ngx.shared.handshake_state:get("checked") do
+            assert(ngx.now() < deadline, "server did not check peek")
+            ngx.sleep(0.001)
+        end
+        assert(sock:sslhandshake(false, nil, false))
+        assert(sock:send("ping"))
+        ngx.say(assert(sock:receive()))
+    }
+--- stream_response
+handshake completed
+--- no_error_log
+[error]
+
+
+
+=== TEST 4: peek raises the consumed-socket error during STARTTLS
+--- stream_config
+    lua_shared_dict handshake_state 64k;
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        ssl_certificate ../../cert/test.crt;
+        ssl_certificate_key ../../cert/test.key;
+
+        preread_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            assert(sock:receive(1) == "x")
+
+            local handshake = ngx.thread.spawn(function()
+                return assert(sock:serversslhandshake())
+            end)
+
+            local ok, err = pcall(sock.peek, sock, 1)
+            assert(ngx.shared.handshake_state:set("checked", true))
+            assert(not ok, "peek returned normally")
+            ngx.ctx.peek_error = err
+            assert(ngx.thread.wait(handshake))
+            ngx.ctx.sock = sock
+        }
+
+        content_by_lua_block {
+            local sock = ngx.ctx.sock
+            assert(sock:receive(4) == "ping")
+            assert(sock:send(ngx.ctx.peek_error .. "\n"))
+        }
+    }
+--- stream_server_config
+    content_by_lua_block {
+        ngx.shared.handshake_state:delete("checked")
+        local sock = ngx.socket.tcp()
+        assert(sock:connect("127.0.0.1", $TEST_NGINX_RAND_PORT_1))
+        assert(sock:send("x"))
+
+        local deadline = ngx.now() + 2
+        while not ngx.shared.handshake_state:get("checked") do
+            assert(ngx.now() < deadline, "server did not check peek")
+            ngx.sleep(0.001)
+        end
+
+        assert(sock:sslhandshake(false, nil, false))
+        assert(sock:send("ping"))
+        ngx.say(assert(sock:receive()))
+    }
+--- stream_response
+attempt to peek on a consumed socket
+--- no_error_log
+[error]

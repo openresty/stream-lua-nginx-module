@@ -183,8 +183,8 @@ attempt to send data on a closed socket:
     resolver_timeout 3s;
     content_by_lua_block {
         local sock = ngx.socket.tcp()
-        local port = 80
-        local ok, err = sock:connect("agentzh.org", port)
+        local port = $TEST_NGINX_SERVER_PORT
+        local ok, err = sock:connect("localhost", port)
         if not ok then
             ngx.say("failed to connect: ", err)
             return
@@ -192,7 +192,7 @@ attempt to send data on a closed socket:
 
         ngx.say("connected: ", ok)
 
-        local req = "GET / HTTP/1.0\r\nHost: agentzh.org\r\nConnection: close\r\n\r\n"
+        local req = "GET / HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n"
         -- req = "OK"
 
         local bytes, err = sock:send(req)
@@ -222,7 +222,7 @@ attempt to send data on a closed socket:
 
 --- stream_response_like
 connected: 1
-request sent: 56
+request sent: 54
 first line received: HTTP\/1\.1 200 OK
 second line received: (?:Date|Server): .*?
 --- no_error_log
@@ -972,7 +972,7 @@ function go(port)
         ngx.say("connected: ", ok)
     end
 
-    local req = "flush_all\r\n"
+    local req = "get __nil\r\n"
 
     local bytes, err = sock:send(req)
     if not bytes then
@@ -992,7 +992,7 @@ end
 --- stream_response_like eval
 "^(?:connected: 1
 request sent: 11
-received: OK|failed to send request: closed)\$"
+received: END|failed to send request: closed)\$"
 
 
 
@@ -1032,7 +1032,7 @@ function go(port)
         return
     end
 
-    local req = "flush_all\r\n"
+    local req = "get __nil\r\n"
 
     local bytes, err = sock:send(req)
     if not bytes then
@@ -1058,7 +1058,7 @@ M(http-lua-info) {
 --- stream_response_like eval
 qr/^(?:connected: 1
 request sent: 11
-received: OK|failed to receive a line: closed \[nil\])$/
+received: END|failed to receive a line: closed \[nil\])$/
 
 
 
@@ -1098,7 +1098,7 @@ function go(port)
         return
     end
 
-    local req = "flush_all\r\n"
+    local req = "get __nil\r\n"
 
     local bytes, err = sock:send(req)
     if not bytes then
@@ -1118,7 +1118,7 @@ end
 --- stream_response_like eval
 qr/^(?:connected: 1
 request sent: 11
-received: OK|failed to close: closed)$/
+received: END|failed to close: closed)$/
 
 
 
@@ -1158,7 +1158,7 @@ function go(port)
         ngx.say("connected again: ", ok)
     end
 
-    local req = "flush_all\r\n"
+    local req = "get __nil\r\n"
 
     local bytes, err = sock:send(req)
     if not bytes then
@@ -1178,7 +1178,7 @@ end
 --- stream_response_like eval
 qr/^(?:connected(?: again)?: 1
 request sent: 11
-received: OK
+received: END
 ){2}$/
 --- error_log
 lua reuse socket upstream ctx
@@ -1210,7 +1210,7 @@ lua reuse socket upstream ctx
 
         ngx.say("connected again: ", ok)
 
-        local req = "flush_all\r\n"
+        local req = "get __nil\r\n"
 
         local bytes, err = sock:send(req)
         if not bytes then
@@ -1234,7 +1234,7 @@ lua reuse socket upstream ctx
 connected: 1
 connected again: 1
 request sent: 11
-received: OK
+received: END
 close: 1 nil
 --- no_error_log
 [error]
@@ -1268,7 +1268,7 @@ close: 1 nil
 
         ngx.say("2: connected: ", ok)
 
-        local req1 = "flush_all\r\n"
+        local req1 = "get __nil\r\n"
         local bytes, err = sock1:send(req1)
         if not bytes then
             ngx.say("1: failed to send request: ", err)
@@ -1318,7 +1318,7 @@ close: 1 nil
 2: connected: 1
 1: request sent: 11
 2: request sent: 57
-1: received: OK
+1: received: END
 2: received: HTTP/1.1 200 OK
 1: close: 1 nil
 2: close: 1 nil
@@ -3303,6 +3303,7 @@ GC cycle done
         end
 
         -- receive http body
+        local chunks = {}
         while true do
             local data, err = sock:receiveany(1024)
             if err then
@@ -3311,15 +3312,15 @@ GC cycle done
                 end
                 break
             end
-            ngx.say(data)
+
+            chunks[#chunks + 1] = data
         end
 
+        ngx.say(table.concat(chunks))
         sock:close()
     }
 --- stream_response
-1
-22
-hello world
+122hello world
 --- no_error_log
 [error]
 --- error_log
@@ -3440,15 +3441,20 @@ bad argument #2 to '?' (bad max argument)
             end
         end
 
-        local data, err = sock:receiveany(128)
-        if err then
-            if err ~= 'closed' then
-                ngx.say('unexpected err: ', err)
+        local chunks = {}
+        while true do
+            local data, err = sock:receiveany(128)
+            if err then
+                if err ~= 'closed' then
+                    ngx.say('unexpected err: ', err)
+                end
+                break
             end
-        else
-            ngx.say(data)
+
+            chunks[#chunks + 1] = data
         end
 
+        ngx.say(table.concat(chunks))
         sock:close()
     }
 --- stream_response
@@ -3505,6 +3511,7 @@ lua tcp socket calling receiveany() method to read at most 128 bytes
             end
         end
 
+        local chunks = {}
         while true do
             local data, err = sock:receiveany(7)
             if err then
@@ -3514,15 +3521,20 @@ lua tcp socket calling receiveany() method to read at most 128 bytes
                 break
 
             else
-                ngx.say(data)
+                if #data > 7 then
+                    ngx.say('received too much data: ', #data)
+                    return
+                end
+
+                chunks[#chunks + 1] = data
             end
         end
 
+        ngx.say(table.concat(chunks))
         sock:close()
     }
 --- stream_response
-hello w
-orld
+hello world
 --- no_error_log
 [error]
 --- error_log

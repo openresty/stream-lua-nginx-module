@@ -1,6 +1,7 @@
 # vim:set ft= ts=4 sw=4 et fdm=marker:
 
 use Test::Nginx::Socket::Lua::Stream;
+use t::DNS;
 
 #worker_connections(1014);
 #master_on();
@@ -162,9 +163,9 @@ ok
 === TEST 6: tcp: nginx crash when resolve an not exist domain in ngx.thread.spawn
 https://github.com/openresty/lua-nginx-module/issues/1915
 --- stream_config eval
-    "lua_package_path '$::HtmlDir/?.lua;./?.lua;;';"
+    "lua_package_path '$::HtmlDir/?.lua;./?.lua;;';\n"
+    . "resolver $t::DNS::Resolver ipv6=off;"
 --- stream_server_config
-    resolver $TEST_NGINX_RESOLVER ipv6=off;
     content_by_lua_block {
         local function tcp(host, port)
             local sock = ngx.socket.tcp()
@@ -179,7 +180,7 @@ https://github.com/openresty/lua-nginx-module/issues/1915
             return true
         end
 
-        local host = "notexistdomain.openresty.org"
+        local host = "example.invalid"
         local port = 80
 
         local threads = {}
@@ -200,21 +201,23 @@ https://github.com/openresty/lua-nginx-module/issues/1915
         end
     }
 
+--- udp_listen: $TEST_NGINX_RAND_PORT_1
+--- udp_reply eval: \&t::DNS::reply
 --- request
 GET /t
 --- response_body
 res: false
 --- error_log
-notexistdomain.openresty.org could not be resolved
+example.invalid could not be resolved (3: Host not found)
 
 
 
 === TEST 7: domain exists with tcp socket
 https://github.com/openresty/lua-nginx-module/issues/1915
 --- stream_config eval
-    "lua_package_path '$::HtmlDir/?.lua;./?.lua;;';"
+    "lua_package_path '$::HtmlDir/?.lua;./?.lua;;';\n"
+    . "resolver $t::DNS::Resolver ipv6=off;"
 --- stream_server_config
-    resolver $TEST_NGINX_RESOLVER ipv6=off;
     content_by_lua_block {
         local function tcp(host, port)
             local sock = ngx.socket.tcp()
@@ -229,8 +232,8 @@ https://github.com/openresty/lua-nginx-module/issues/1915
             return true
         end
 
-        local host = "www.openresty.org"
-        local port = 80
+        local host = "localhost"
+        local port = $TEST_NGINX_SERVER_PORT
 
         local threads = {}
         for i = 1, 3 do
@@ -250,6 +253,8 @@ https://github.com/openresty/lua-nginx-module/issues/1915
         end
     }
 
+--- udp_listen: $TEST_NGINX_RAND_PORT_1
+--- udp_reply eval: \&t::DNS::reply
 --- request
 GET /t
 --- response_body
@@ -259,12 +264,12 @@ res: true
 
 
 
-=== TEST 8: domain exists with udp socket
+=== TEST 8: resolve a nonexistent domain in a UDP light thread
 https://github.com/openresty/lua-nginx-module/issues/1915
 --- stream_config eval
-    "lua_package_path '$::HtmlDir/?.lua;./?.lua;;';"
+    "lua_package_path '$::HtmlDir/?.lua;./?.lua;;';\n"
+    . "resolver $t::DNS::Resolver ipv6=off;"
 --- stream_server_config
-    resolver $TEST_NGINX_RESOLVER ipv6=off;
     content_by_lua_block {
         local function udp(host, port)
             local sock = ngx.socket.udp()
@@ -279,7 +284,7 @@ https://github.com/openresty/lua-nginx-module/issues/1915
             return true
         end
 
-        local host = "notexistdomain.openresty.org"
+        local host = "example.invalid"
         local port = 80
 
         local threads = {}
@@ -300,21 +305,23 @@ https://github.com/openresty/lua-nginx-module/issues/1915
         end
     }
 
+--- udp_listen: $TEST_NGINX_RAND_PORT_1
+--- udp_reply eval: \&t::DNS::reply
 --- request
 GET /t
 --- response_body
 res: false
 --- error_log
-notexistdomain.openresty.org could not be resolved
+example.invalid could not be resolved (3: Host not found)
 
 
 
-=== TEST 9: udp: nginx crash when resolve an not exist domain in ngx.thread.spawn
+=== TEST 9: domain exists with udp socket
 https://github.com/openresty/lua-nginx-module/issues/1915
 --- stream_config eval
-    "lua_package_path '$::HtmlDir/?.lua;./?.lua;;';"
+    "lua_package_path '$::HtmlDir/?.lua;./?.lua;;';\n"
+    . "resolver $t::DNS::Resolver ipv6=off;"
 --- stream_server_config
-    resolver $TEST_NGINX_RESOLVER ipv6=off;
     content_by_lua_block {
         local function udp(host, port)
             local sock = ngx.socket.udp()
@@ -329,8 +336,8 @@ https://github.com/openresty/lua-nginx-module/issues/1915
             return true
         end
 
-        local host = "www.openresty.org"
-        local port = 80
+        local host = "localhost"
+        local port = $TEST_NGINX_SERVER_PORT
 
         local threads = {}
         for i = 1, 3 do
@@ -350,6 +357,8 @@ https://github.com/openresty/lua-nginx-module/issues/1915
         end
     }
 
+--- udp_listen: $TEST_NGINX_RAND_PORT_1
+--- udp_reply eval: \&t::DNS::reply
 --- request
 GET /t
 --- response_body

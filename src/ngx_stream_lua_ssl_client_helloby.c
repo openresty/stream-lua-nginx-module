@@ -717,4 +717,146 @@ ngx_stream_lua_ffi_ssl_set_protocols(ngx_stream_lua_request_t *r,
     return NGX_OK;
 }
 
+
+int
+ngx_stream_lua_ffi_ssl_set_ciphers(ngx_stream_lua_request_t *r,
+    const char *ciphers, int prefer_server_ciphers, char **err)
+{
+#if defined(SSL_ERROR_WANT_CLIENT_HELLO_CB)
+    int              marked;
+    ngx_int_t        rc;
+    ngx_ssl_conn_t  *ssl_conn, *scratch;
+
+    *err = "OK";
+    if (ciphers == NULL) {
+        *err = "bad ciphers";
+        return NGX_ERROR;
+    }
+
+    if (r->connection == NULL || r->connection->ssl == NULL) {
+        *err = "bad request";
+        return NGX_ERROR;
+    }
+
+    ssl_conn = r->connection->ssl->connection;
+    if (ssl_conn == NULL) {
+        *err = "bad ssl conn";
+        return NGX_ERROR;
+    }
+
+    rc = NGX_ERROR;
+    marked = ERR_set_mark();
+
+    /* Validate first: failed parsing can change SSL state and queue errors. */
+    scratch = SSL_new(SSL_get_SSL_CTX(ssl_conn));
+    if (scratch == NULL) {
+        *err = "SSL_new() failed";
+        goto done;
+    }
+
+    if (SSL_set_cipher_list(scratch, ciphers) == 0
+        || SSL_set_cipher_list(ssl_conn, ciphers) == 0)
+    {
+        *err = "failed to set ciphers";
+        goto done;
+    }
+
+    if (prefer_server_ciphers) {
+        SSL_set_options(ssl_conn, SSL_OP_CIPHER_SERVER_PREFERENCE);
+
+    } else {
+        SSL_clear_options(ssl_conn, SSL_OP_CIPHER_SERVER_PREFERENCE);
+    }
+
+    rc = NGX_OK;
+
+done:
+
+    SSL_free(scratch);
+
+    if (marked) {
+        ERR_pop_to_mark();
+
+    } else {
+        ERR_clear_error();
+    }
+
+    return rc;
+#else
+    *err = "OpenSSL too old to support this function";
+    return NGX_ERROR;
+#endif
+}
+
+
+int
+ngx_stream_lua_ffi_ssl_set_ciphersuites(ngx_stream_lua_request_t *r,
+    const char *ciphersuites, int prefer_server_ciphers, char **err)
+{
+#if defined(SSL_ERROR_WANT_CLIENT_HELLO_CB) && defined(TLS1_3_VERSION)
+    int              marked;
+    ngx_int_t        rc;
+    ngx_ssl_conn_t  *ssl_conn, *scratch;
+
+    *err = "OK";
+    if (ciphersuites == NULL) {
+        *err = "bad ciphersuites";
+        return NGX_ERROR;
+    }
+
+    if (r->connection == NULL || r->connection->ssl == NULL) {
+        *err = "bad request";
+        return NGX_ERROR;
+    }
+
+    ssl_conn = r->connection->ssl->connection;
+    if (ssl_conn == NULL) {
+        *err = "bad ssl conn";
+        return NGX_ERROR;
+    }
+
+    rc = NGX_ERROR;
+    marked = ERR_set_mark();
+
+    /* Validate first: failed parsing can change SSL state and queue errors. */
+    scratch = SSL_new(SSL_get_SSL_CTX(ssl_conn));
+    if (scratch == NULL) {
+        *err = "SSL_new() failed";
+        goto done;
+    }
+
+    if (SSL_set_ciphersuites(scratch, ciphersuites) == 0
+        || SSL_set_ciphersuites(ssl_conn, ciphersuites) == 0)
+    {
+        *err = "failed to set ciphersuites";
+        goto done;
+    }
+
+    if (prefer_server_ciphers) {
+        SSL_set_options(ssl_conn, SSL_OP_CIPHER_SERVER_PREFERENCE);
+
+    } else {
+        SSL_clear_options(ssl_conn, SSL_OP_CIPHER_SERVER_PREFERENCE);
+    }
+
+    rc = NGX_OK;
+
+done:
+
+    SSL_free(scratch);
+
+    if (marked) {
+        ERR_pop_to_mark();
+
+    } else {
+        ERR_clear_error();
+    }
+
+    return rc;
+#else
+    *err = "OpenSSL too old to support this function";
+    return NGX_ERROR;
+#endif
+}
+
 #endif /* NGX_STREAM_SSL */

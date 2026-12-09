@@ -34,11 +34,9 @@ ngx_stream_lua_content_by_chunk(lua_State *L, ngx_stream_lua_request_t *r)
     int                      co_ref;
     ngx_int_t                rc;
     lua_State               *co;
-    ngx_event_t             *rev;
 
     ngx_stream_lua_ctx_t                *ctx;
     ngx_stream_lua_cleanup_t            *cln;
-    ngx_stream_lua_loc_conf_t           *llcf;
 
     dd("content by chunk");
 
@@ -50,6 +48,7 @@ ngx_stream_lua_content_by_chunk(lua_State *L, ngx_stream_lua_request_t *r)
     ngx_stream_lua_reset_ctx(r, L, ctx);
 
     ctx->entered_content_phase = 1;
+    r->preread_may_pass = 0;
 
     /*  {{{ new coroutine to handle request */
     co = ngx_stream_lua_new_thread(r, L, &co_ref);
@@ -97,26 +96,11 @@ ngx_stream_lua_content_by_chunk(lua_State *L, ngx_stream_lua_request_t *r)
 
     ctx->context = NGX_STREAM_LUA_CONTEXT_CONTENT;
 
-    llcf = ngx_stream_lua_get_module_loc_conf(r, ngx_stream_lua_module);
-
     r->connection->read->handler = ngx_stream_lua_request_handler;
     r->connection->write->handler = ngx_stream_lua_request_handler;
 
-    if (llcf->check_client_abort) {
-        r->read_event_handler = ngx_stream_lua_rd_check_broken_connection;
-
-
-        rev = r->connection->read;
-
-        if (!rev->active) {
-            if (ngx_add_event(rev, NGX_READ_EVENT, 0) != NGX_OK) {
-                return NGX_ERROR;
-            }
-        }
-
-
-    } else {
-        r->read_event_handler = ngx_stream_lua_block_reading;
+    if (ngx_stream_lua_set_read_handler(r) != NGX_OK) {
+        return NGX_ERROR;
     }
 
     rc = ngx_stream_lua_run_thread(L, r, ctx, 0);

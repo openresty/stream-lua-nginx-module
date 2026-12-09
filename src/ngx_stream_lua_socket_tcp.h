@@ -19,6 +19,9 @@
 #include "ngx_stream_lua_common.h"
 
 
+/* Bound one pool's slot metadata on both 32-bit and 64-bit platforms. */
+#define NGX_STREAM_LUA_SOCKET_POOL_MAX_SIZE  65535
+
 #define NGX_STREAM_LUA_SOCKET_FT_ERROR         0x0001
 #define NGX_STREAM_LUA_SOCKET_FT_TIMEOUT       0x0002
 #define NGX_STREAM_LUA_SOCKET_FT_CLOSED        0x0004
@@ -28,6 +31,7 @@
 #define NGX_STREAM_LUA_SOCKET_FT_PARTIALWRITE  0x0040
 #define NGX_STREAM_LUA_SOCKET_FT_CLIENTABORT   0x0080
 #define NGX_STREAM_LUA_SOCKET_FT_SSL           0x0100
+#define NGX_STREAM_LUA_SOCKET_FT_LINE_TOO_LONG 0x0200
 
 #if (NGX_HAVE_TRANSPARENT_PROXY)
 #define NGX_STREAM_LUA_SOCKET_OPTION_TRANSPARENT    1
@@ -45,6 +49,10 @@ typedef struct ngx_stream_lua_socket_tcp_upstream_s
         ngx_stream_lua_socket_tcp_upstream_t;
 
 
+typedef struct ngx_stream_lua_socket_pool_item_s
+        ngx_stream_lua_socket_pool_item_t;
+
+
 typedef
     int (*ngx_stream_lua_socket_tcp_retval_handler)(ngx_stream_lua_request_t *r,
         ngx_stream_lua_socket_tcp_upstream_t *u, lua_State *L);
@@ -60,7 +68,11 @@ typedef struct {
     ngx_str_t                                       host;
     ngx_stream_lua_cleanup_pt                      *cleanup;
     ngx_stream_lua_socket_tcp_upstream_t           *u;
+    ngx_stream_lua_socket_pool_item_t              *item;
     in_port_t                                       port;
+
+    /* waiting for a slot; otherwise this operation owns one */
+    unsigned                                        queued:1;
 } ngx_stream_lua_socket_tcp_conn_op_ctx_t;
 
 
@@ -75,11 +87,13 @@ typedef struct {
     ngx_int_t                          size;
     ngx_queue_t                        cache_connect_op;
     ngx_queue_t                        wait_connect_op;
+    ngx_queue_t                        posted_connect_op;
 
-    /* connections == active connections + pending connect operations,
-     * while active connections == out-of-pool reused connections
-     *                             + in-pool connections */
+    /* slots held by active sockets, cached connections, and posted connects */
     ngx_int_t                          connections;
+
+    /* connect operations still waiting for a slot */
+    ngx_int_t                          waiting;
 
     /* queues of ngx_stream_lua_socket_pool_item_t: */
     ngx_queue_t                        cache;
@@ -87,6 +101,7 @@ typedef struct {
 
     ngx_int_t                          backlog;
 
+    size_t                             key_len;
     u_char                             key[1];
 
 } ngx_stream_lua_socket_pool_t;
@@ -112,6 +127,7 @@ struct ngx_stream_lua_socket_tcp_upstream_s {
     ngx_msec_t                       read_timeout;
     ngx_msec_t                       send_timeout;
     ngx_msec_t                       connect_timeout;
+    ngx_msec_t                       read_deadline;
 
     ngx_stream_upstream_resolved_t          *resolved;
 
@@ -119,8 +135,11 @@ struct ngx_stream_lua_socket_tcp_upstream_s {
     ngx_chain_t                     *buf_in; /* last input data buffer */
     ngx_buf_t                        buffer; /* receive buffer */
 
+    u_char                          *peek_buf_end;
+    off_t                            preread_owned;
     size_t                           length;
     size_t                           rest;
+    size_t                           line_bytes;
 
     ngx_err_t                        socket_errno;
 
@@ -153,11 +172,17 @@ struct ngx_stream_lua_socket_tcp_upstream_s {
     unsigned                         write_closed:1;
     unsigned                         conn_closed:1;
     unsigned                         read_consumed:1;
+    unsigned                         preread_snapshot:1;
+    unsigned                         read_deadline_set:1;
 #if (NGX_STREAM_SSL)
     unsigned                         ssl_verify:1;
     unsigned                         ssl_session_reuse:1;
 #endif
 };
+
+
+ngx_int_t ngx_stream_lua_socket_handoff(ngx_stream_lua_request_t *r,
+    ngx_stream_lua_socket_tcp_upstream_t *u);
 
 
 typedef struct ngx_stream_lua_dfa_edge_s  ngx_stream_lua_dfa_edge_t;
@@ -181,7 +206,7 @@ typedef struct {
 } ngx_stream_lua_socket_compiled_pattern_t;
 
 
-typedef struct {
+struct ngx_stream_lua_socket_pool_item_s {
     ngx_stream_lua_socket_pool_t            *socket_pool;
 
     ngx_queue_t                      queue;
@@ -193,7 +218,8 @@ typedef struct {
 
     ngx_uint_t                       reused;
 
-} ngx_stream_lua_socket_pool_item_t;
+    ngx_stream_lua_socket_tcp_conn_op_ctx_t *owner;
+};
 
 
 void ngx_stream_lua_inject_socket_tcp_api(ngx_log_t *log, lua_State *L);

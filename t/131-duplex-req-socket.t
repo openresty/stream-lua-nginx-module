@@ -1,22 +1,8 @@
 # vim:set ft= ts=4 sw=4 et fdm=marker:
 
+use t::Mockeagain;
+
 BEGIN {
-    if (!defined $ENV{LD_PRELOAD}) {
-        $ENV{LD_PRELOAD} = '';
-    }
-
-    if ($ENV{LD_PRELOAD} !~ /\bmockeagain\.so\b/) {
-        $ENV{LD_PRELOAD} = "mockeagain.so $ENV{LD_PRELOAD}";
-    }
-
-    if ($ENV{MOCKEAGAIN} eq 'r') {
-        $ENV{MOCKEAGAIN} = 'rw';
-
-    } else {
-        $ENV{MOCKEAGAIN} = 'w';
-    }
-
-    $ENV{TEST_NGINX_EVENT_TYPE} = 'poll';
     $ENV{MOCKEAGAIN_WRITE_TIMEOUT_PATTERN} = 'slow';
 }
 
@@ -136,3 +122,145 @@ __DATA__
 --- stream_response
 received 4 bytes of response data.
 --- timeout: 3
+
+
+
+=== TEST 3: cancel reader while send is pending
+--- stream_server_config
+    content_by_lua_block {
+        local sock = assert(ngx.req.socket())
+        local reader = ngx.thread.spawn(function()
+            assert(sock:receive(1))
+        end)
+        local writer = ngx.thread.spawn(function()
+            return sock:send("slow!!!")
+        end)
+
+        assert(ngx.thread.kill(reader))
+        local ok, bytes, err = ngx.thread.wait(writer)
+        assert(ok and bytes == nil and err == "closed", err)
+        print("writer received closed")
+    }
+--- error_log: writer received closed
+--- no_error_log
+[error]
+--- log_stream_response
+--- stream_response_like chomp
+^received \d+ bytes of response data\.$
+
+
+
+=== TEST 4: cancel writer while receive has partial data
+--- stream_server_config
+    preread_by_lua_block {
+        local sock = assert(ngx.req.socket())
+        assert(sock:peek(1) == "a")
+        ngx.ctx.sock = sock
+    }
+
+    content_by_lua_block {
+        local sock = ngx.ctx.sock
+        local reader = ngx.thread.spawn(function()
+            return sock:receive(2)
+        end)
+        local writer = ngx.thread.spawn(function()
+            return sock:send("slow!!!")
+        end)
+
+        assert(ngx.thread.kill(writer))
+        local ok, data, err, partial = ngx.thread.wait(reader)
+        assert(ok and data == nil and err == "closed" and partial == "a", err)
+        print("reader received closed and partial data")
+    }
+--- stream_request chomp
+a
+--- error_log: reader received closed and partial data
+--- no_error_log
+[error]
+--- log_stream_response
+--- stream_response_like chomp
+^received \d+ bytes of response data\.$
+
+
+
+=== TEST 5: cancel the surviving waiter before its close notification runs
+--- stream_server_config
+    content_by_lua_block {
+        local sock = assert(ngx.req.socket())
+        local reader = ngx.thread.spawn(function()
+            sock:receive(1)
+            error("canceled reader resumed")
+        end)
+        local writer = ngx.thread.spawn(function()
+            sock:send("slow!!!")
+            error("canceled writer resumed")
+        end)
+
+        assert(ngx.thread.kill(writer))
+        assert(ngx.thread.kill(reader))
+        ngx.sleep(0.01)
+        print("both waiters canceled")
+    }
+--- error_log: both waiters canceled
+--- no_error_log
+[error]
+--- log_stream_response
+--- stream_response_like chomp
+^received \d+ bytes of response data\.$
+
+
+
+=== TEST 6: canceled writer returns buffered data and a partial delimiter to receiveuntil
+--- stream_server_config
+    lua_socket_buffer_size 1;
+    preread_by_lua_block {
+        local sock = assert(ngx.req.socket())
+        assert(sock:peek(3) == "xab")
+        ngx.ctx.sock = sock
+    }
+
+    content_by_lua_block {
+        local sock = ngx.ctx.sock
+        local reader = ngx.thread.spawn(function()
+            local read = assert(sock:receiveuntil("abc"))
+            return read()
+        end)
+        local writer = ngx.thread.spawn(function()
+            return sock:send("slow!!!")
+        end)
+
+        assert(ngx.thread.kill(writer))
+        local ok, data, err, partial = ngx.thread.wait(reader)
+        assert(ok and data == nil and err == "closed" and partial == "xab", err)
+        print("reader received closed and partial data")
+    }
+--- stream_request chomp
+xab
+--- error_log: reader received closed and partial data
+--- no_error_log
+[error]
+--- log_stream_response
+--- stream_response_like chomp
+^received \d+ bytes of response data\.$
+
+
+
+=== TEST 7: canceling the writer wakes a pending preread peek
+--- stream_server_config
+    preread_by_lua_block {
+        local sock = assert(ngx.req.socket())
+        local reader = ngx.thread.spawn(function() return sock:peek(2) end)
+        -- The client may already have received a prefix of the canceled send.
+        local writer = ngx.thread.spawn(function() return sock:send("slow") end)
+        assert(ngx.thread.kill(writer))
+        local ok, data, err = ngx.thread.wait(reader)
+        assert(ok and data == nil and err == "closed", err)
+    }
+    content_by_lua_block {
+        ngx.say("done")
+    }
+--- stream_response_like chomp
+^(?:s|sl|slo)?done\n$
+--- no_error_log
+[error]
+[alert]

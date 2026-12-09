@@ -29,6 +29,15 @@ struct ngx_stream_lua_request_s {
     ngx_stream_session_t                 *session;
     ngx_pool_t                           *pool;
     ngx_stream_lua_cleanup_t             *cleanup;
+    ngx_event_t                          *abort_retry;
+#if (NGX_STREAM_LUA_HAVE_PREREAD_PEEK)
+    ngx_buf_t                            *preread_buf;
+    u_char                               *preread_last;
+#endif
+    unsigned                              downstream_read_closed:1;
+    unsigned                              req_socket_canceled:1;
+    unsigned                              monitor_socket_read:1;
+    unsigned                              preread_may_pass:1;
 
     ngx_stream_lua_event_handler_pt       read_event_handler;
     ngx_stream_lua_event_handler_pt       write_event_handler;
@@ -37,6 +46,10 @@ struct ngx_stream_lua_request_s {
 };
 
 
+ngx_int_t ngx_stream_lua_set_read_handler(ngx_stream_lua_request_t *r);
+ngx_uint_t ngx_stream_lua_preread_can_peek(ngx_stream_session_t *s);
+void ngx_stream_lua_cancel_req_socket(ngx_stream_lua_request_t *r);
+ngx_int_t ngx_stream_lua_check_closed_socket(ngx_stream_lua_request_t *r);
 void ngx_stream_lua_empty_handler(ngx_event_t *wev);
 void ngx_stream_lua_request_handler(ngx_event_t *ev);
 void ngx_stream_lua_block_reading(ngx_stream_lua_request_t *r);

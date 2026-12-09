@@ -12,6 +12,7 @@
 
 #include <nginx.h>
 #include "ngx_stream_lua_prereadby.h"
+#include "ngx_stream_lua_socket_tcp.h"
 #include "ngx_stream_lua_util.h"
 #include "ngx_stream_lua_exception.h"
 #include "ngx_stream_lua_cache.h"
@@ -21,9 +22,188 @@ static ngx_int_t ngx_stream_lua_preread_by_chunk(lua_State *L,
     ngx_stream_lua_request_t *r);
 
 
+typedef struct {
+    ngx_stream_handler_pt    handler;
+    off_t                    buffered;
+} ngx_stream_lua_preread_call_t;
+
+
+/* The core invokes its handler synchronously after each successful read. */
+static ngx_stream_lua_preread_call_t  *ngx_stream_lua_preread_call;
+
+
+static ngx_int_t
+ngx_stream_lua_account_preread(ngx_stream_session_t *s)
+{
+    off_t                           buffered;
+    ngx_int_t                       rc;
+    ngx_connection_t               *c;
+    ngx_stream_lua_preread_call_t  *call;
+
+    c = s->connection;
+    call = ngx_stream_lua_preread_call;
+    buffered = c->buffer ? ngx_buf_size(c->buffer) : 0;
+
+    if (buffered > call->buffered && !ngx_stream_lua_preread_can_peek(s)) {
+        s->received += buffered - call->buffered;
+    }
+
+    rc = call->handler(s);
+    if (rc == NGX_AGAIN) {
+        /* The handler may have consumed, compacted, or replaced the buffer. */
+        call->buffered = c->buffer ? ngx_buf_size(c->buffer) : 0;
+    }
+
+    return rc;
+}
+
+
+/* The core resets last to pos after MSG_PEEK. Keep the owned prefix
+ * available across retries and to the eventual content handler. */
+static ngx_int_t
+ngx_stream_lua_preread_phase(ngx_stream_session_t *s,
+    ngx_stream_phase_handler_t *ph)
+{
+    ngx_int_t                       rc;
+    ngx_atomic_uint_t               number;
+    ngx_connection_t               *c;
+    ngx_stream_lua_ctx_t           *ctx;
+    ngx_stream_lua_request_t       *r;
+    ngx_stream_phase_handler_t      phase;
+    ngx_stream_lua_preread_call_t   call, *previous;
+
+    c = s->connection;
+    ctx = ngx_stream_get_module_ctx(s, ngx_stream_lua_module);
+    if (c->type != SOCK_STREAM
+        || (ph->handler != ngx_stream_lua_preread_handler
+            && (ctx == NULL || !ctx->entered_preread_phase)))
+    {
+        return ngx_stream_core_preread_phase(s, ph);
+    }
+
+    number = c->number;
+    phase = *ph;
+    call.handler = ph->handler;
+    call.buffered = c->buffer ? ngx_buf_size(c->buffer) : 0;
+    phase.handler = ngx_stream_lua_account_preread;
+
+    /* A handler can run nested phases before returning to this call. */
+    previous = ngx_stream_lua_preread_call;
+    ngx_stream_lua_preread_call = &call;
+    rc = ngx_stream_core_preread_phase(s, &phase);
+    ngx_stream_lua_preread_call = previous;
+
+    if (c->fd == (ngx_socket_t) -1 || c->destroyed || c->number != number
+        || c->data != s)
+    {
+        return rc;
+    }
+
+    ctx = ngx_stream_get_module_ctx(s, ngx_stream_lua_module);
+    if (ctx == NULL || ctx->request == NULL) {
+        return rc;
+    }
+
+    r = ctx->request;
+
+#if (NGX_STREAM_LUA_HAVE_PREREAD_PEEK)
+    if (r->preread_buf && c->buffer == r->preread_buf
+        && c->buffer->last < r->preread_last)
+    {
+        c->buffer->last = r->preread_last;
+    }
+#endif
+
+    if (rc == NGX_AGAIN && call.handler == ngx_stream_lua_preread_handler
+        && ngx_stream_lua_socket_handoff(r, ctx->downstream) != NGX_OK)
+    {
+        ngx_stream_finalize_session(s, NGX_STREAM_INTERNAL_SERVER_ERROR);
+        return NGX_OK;
+    }
+
+    return rc;
+}
+
+
+void
+ngx_stream_lua_init_preread_phases(ngx_cycle_t *cycle)
+{
+    ngx_stream_phase_handler_t   *ph;
+    ngx_stream_core_main_conf_t  *cmcf;
+
+    cmcf = ngx_stream_cycle_get_module_main_conf(cycle, ngx_stream_core_module);
+    for (ph = cmcf->phase_engine.handlers; ph->checker; ph++) {
+        if (ph->checker == ngx_stream_core_preread_phase) {
+            ph->checker = ngx_stream_lua_preread_phase;
+        }
+    }
+}
+
+
+static ngx_uint_t
+ngx_stream_lua_preread_may_pass(ngx_stream_session_t *s,
+    ngx_stream_lua_srv_conf_t *lscf)
+{
+#if (nginx_version >= 1025005 && !(freenginx))
+    socklen_t                    socklen;
+    ngx_uint_t                   i;
+    ngx_addr_t                  *addrs;
+    struct sockaddr             *sa;
+    ngx_connection_t            *c;
+    ngx_stream_port_t           *port;
+    ngx_stream_virtual_names_t  *wildcard;
+
+    if (lscf->pass_connection || lscf->pass_addrs == NULL
+        || s->virtual_names == NULL || !ngx_stream_lua_has_next_preread(s))
+    {
+        return lscf->pass_connection;
+    }
+
+    c = s->connection;
+    sa = c->listening->sockaddr;
+    socklen = c->listening->socklen;
+    port = c->listening->servers;
+
+    if (port->naddrs > 1) {
+        /* One wildcard socket also accepts for implicit exact addresses.
+         * The core selected a distinct name table for each address. */
+        i = port->naddrs - 1;
+#if (NGX_HAVE_INET6)
+        if (sa->sa_family == AF_INET6) {
+            wildcard = ((ngx_stream_in6_addr_t *) port->addrs)[i]
+                       .conf.virtual_names;
+
+        } else
+#endif
+        {
+            wildcard = ((ngx_stream_in_addr_t *) port->addrs)[i]
+                       .conf.virtual_names;
+        }
+
+        if (s->virtual_names != wildcard) {
+            sa = c->local_sockaddr;
+            socklen = c->local_socklen;
+        }
+    }
+
+    addrs = lscf->pass_addrs->elts;
+    for (i = 0; i < lscf->pass_addrs->nelts; i++) {
+        if (ngx_cmp_sockaddr(sa, socklen, addrs[i].sockaddr,
+                             addrs[i].socklen, 1) == NGX_OK)
+        {
+            return 1;
+        }
+    }
+#endif
+
+    return lscf->pass_connection;
+}
+
+
 ngx_int_t
 ngx_stream_lua_preread_handler(ngx_stream_session_t *s)
 {
+    off_t                         buffered;
     ngx_int_t                     rc;
     ngx_stream_lua_ctx_t         *ctx;
     ngx_stream_lua_srv_conf_t    *lscf;
@@ -108,8 +288,17 @@ ngx_stream_lua_preread_handler(ngx_stream_session_t *s)
         return NGX_DECLINED;
     }
 
+    /* Earlier native phases may have buffered input before selecting this
+     * server by SNI. The core already counts input present at accept. */
+    if (r->connection->type == SOCK_STREAM && r->connection->buffer) {
+        buffered = ngx_buf_size(r->connection->buffer);
+        s->received = ngx_max(s->received, buffered);
+    }
+
     r->connection->read->handler = ngx_stream_lua_request_handler;
     r->connection->write->handler = ngx_stream_lua_request_handler;
+
+    r->preread_may_pass = ngx_stream_lua_preread_may_pass(s, lscf);
 
     dd("calling preread handler");
     rc = lscf->preread_handler(r);
@@ -197,12 +386,9 @@ ngx_stream_lua_preread_by_chunk(lua_State *L, ngx_stream_lua_request_t *r)
     int                          co_ref;
     ngx_int_t                    rc;
     lua_State                   *co;
-    ngx_event_t                 *rev;
     ngx_connection_t            *c;
     ngx_stream_lua_ctx_t        *ctx;
     ngx_stream_lua_cleanup_t    *cln;
-
-    ngx_stream_lua_srv_conf_t     *lscf;
 
     /*  {{{ new coroutine to handle request */
     co = ngx_stream_lua_new_thread(r, L, &co_ref);
@@ -266,21 +452,8 @@ ngx_stream_lua_preread_by_chunk(lua_State *L, ngx_stream_lua_request_t *r)
 
     ctx->context = NGX_STREAM_LUA_CONTEXT_PREREAD;
 
-    lscf = ngx_stream_lua_get_module_srv_conf(r, ngx_stream_lua_module);
-
-    if (lscf->check_client_abort) {
-        r->read_event_handler = ngx_stream_lua_rd_check_broken_connection;
-
-        rev = r->connection->read;
-
-        if (!rev->active) {
-            if (ngx_add_event(rev, NGX_READ_EVENT, 0) != NGX_OK) {
-                return NGX_ERROR;
-            }
-        }
-
-    } else {
-        r->read_event_handler = ngx_stream_lua_block_reading;
+    if (ngx_stream_lua_set_read_handler(r) != NGX_OK) {
+        return NGX_ERROR;
     }
 
     rc = ngx_stream_lua_run_thread(L, r, ctx, 0);

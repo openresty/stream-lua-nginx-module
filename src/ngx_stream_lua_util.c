@@ -1441,7 +1441,7 @@ ngx_stream_lua_process_flushing_coroutines(ngx_stream_lua_request_t *r,
         ctx->cur_co_ctx = coctx;
 
         rc = ngx_stream_lua_flush_resume_helper(r, ctx);
-        if (rc == NGX_ERROR || rc >= NGX_OK) {
+        if (rc != NGX_DONE) {
             return rc;
         }
 
@@ -1476,7 +1476,7 @@ ngx_stream_lua_process_flushing_coroutines(ngx_stream_lua_request_t *r,
                 ctx->cur_co_ctx = &coctx[i];
 
                 rc = ngx_stream_lua_flush_resume_helper(r, ctx);
-                if (rc == NGX_ERROR || rc >= NGX_OK) {
+                if (rc != NGX_DONE) {
                     return rc;
                 }
 
@@ -1565,6 +1565,14 @@ ngx_stream_lua_flush_pending_output(ngx_stream_lua_request_t *r,
             ngx_del_timer(wev);
         }
 #endif
+
+        /* A drained flush must not keep waking a level-triggered writer. */
+        if (wev->ready && !wev->delayed
+            && ngx_handle_write_event(wev, 0) != NGX_OK)
+        {
+            c->error = 1;
+            return NGX_ERROR;
+        }
     }
 
     return NGX_OK;
@@ -2588,17 +2596,29 @@ ngx_stream_lua_traceback(lua_State *L)
 ngx_stream_lua_co_ctx_t *
 ngx_stream_lua_get_co_ctx(lua_State *L, ngx_stream_lua_ctx_t *ctx)
 {
-#ifdef HAVE_LUA_EXDATA2
-    return (ngx_stream_lua_co_ctx_t *) lua_getexdata2(L);
-#else
     ngx_uint_t                   i;
     ngx_list_part_t             *part;
+    ngx_stream_lua_co_ctx_t     *coctx;
+#ifdef HAVE_LUA_EXDATA2
+    ngx_stream_lua_co_ctx_t     *exdata_coctx;
 
-    ngx_stream_lua_co_ctx_t             *coctx;
+    exdata_coctx = (ngx_stream_lua_co_ctx_t *) lua_getexdata2(L);
+    if (exdata_coctx == NULL) {
+        return NULL;
+    }
+
+    /* The exdata2 coctx is request-pool allocated and may be stale.  Do not
+     * dereference it until it matches storage owned by the current ctx. */
+    if (exdata_coctx == &ctx->entry_co_ctx) {
+        return L == ctx->entry_co_ctx.co ? exdata_coctx : NULL;
+    }
+
+#else
 
     if (L == ctx->entry_co_ctx.co) {
         return &ctx->entry_co_ctx;
     }
+#endif
 
     if (ctx->user_co_ctx == NULL) {
         return NULL;
@@ -2621,13 +2641,18 @@ ngx_stream_lua_get_co_ctx(lua_State *L, ngx_stream_lua_ctx_t *ctx)
             i = 0;
         }
 
+#ifdef HAVE_LUA_EXDATA2
+        if (exdata_coctx == &coctx[i]) {
+            return L == coctx[i].co ? exdata_coctx : NULL;
+        }
+#else
         if (coctx[i].co == L) {
             return &coctx[i];
         }
+#endif
     }
 
     return NULL;
-#endif
 }
 
 
@@ -2795,11 +2820,14 @@ ngx_stream_lua_finalize_threads(ngx_stream_lua_request_t *r,
 
             coctx = &cc[i];
 
+            /* Plain coroutines have no registry reference, but can still
+             * own a pending timer or cosocket operation. Cancel those before
+             * their request-pool coctx is freed as well. */
+            ngx_stream_lua_cleanup_pending_operation(coctx);
+
             ref = coctx->co_ref;
 
             if (ref != LUA_NOREF) {
-                ngx_stream_lua_cleanup_pending_operation(coctx);
-
                 ngx_stream_lua_probe_thread_delete(r, coctx->co, ctx);
 
                 if (!inited) {
@@ -2907,7 +2935,12 @@ ngx_stream_lua_check_broken_connection(ngx_stream_lua_request_t *r,
 
     c = r->connection;
 
-    if (c->error) {
+    if (r->req_socket_canceled || r->monitor_socket_read) {
+        return ngx_stream_lua_check_closed_socket(r);
+    }
+
+    /* SSL_read() can observe close_notify while TCP is still open. */
+    if (c->error || c->read->eof) {
         if ((ngx_event_flags & NGX_USE_LEVEL_EVENT) && ev->active) {
 
             event = ev->write ? NGX_WRITE_EVENT : NGX_READ_EVENT;
@@ -2915,6 +2948,11 @@ ngx_stream_lua_check_broken_connection(ngx_stream_lua_request_t *r,
             if (ngx_del_event(ev, event, 0) != NGX_OK) {
                 return NGX_STREAM_INTERNAL_SERVER_ERROR;
             }
+        }
+
+        if (c->read->eof) {
+            ngx_log_error(NGX_LOG_INFO, ev->log, 0,
+                          "stream client prematurely closed connection");
         }
 
         return NGX_ERROR;
@@ -3016,7 +3054,9 @@ ngx_stream_lua_rd_check_broken_connection(ngx_stream_lua_request_t *r)
         return;
     }
 
-    if (ctx->on_abort_co_ctx == NULL) {
+    if (ctx->on_abort_co_ctx == NULL
+        || rc == NGX_STREAM_INTERNAL_SERVER_ERROR)
+    {
         r->connection->error = 1;
         ngx_stream_lua_request_cleanup(ctx, 0);
         ngx_stream_lua_finalize_request(r, rc);
@@ -3720,7 +3760,7 @@ ngx_stream_lua_parse_addr(lua_State *L, u_char *text, size_t len,
 #endif
 
     if (len == 7 && memcmp(text, "0.0.0.0", 7) == 0) {
-        inaddr = INADDR_NONE;
+        inaddr = INADDR_ANY;
         socklen = sizeof(struct sockaddr_in);
         family = AF_INET;
 

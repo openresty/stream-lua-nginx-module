@@ -568,16 +568,19 @@ qr/\[alert\] \S+ stream lua_code_cache is off; this will hurt performance/
             end
             s = s .. "[f]"
         end
+        -- Finish the response write before arming the first timer. Pending
+        -- output would keep the request's Lua VM reference alive.
+        ngx.say("starting timer chain")
+        assert(ngx.flush(true))
         local ok, err = ngx.timer.at(0.01, f)
         if not ok then
-            ngx.say("failed to set timer: ", err)
+            fail("failed to set timer: ", err)
             return
         end
-        ngx.say("registered timer")
         s = "[m]"
     }
 --- stream_response
-registered timer
+starting timer chain
 
 --- wait: 0.2
 --- no_error_log
@@ -779,7 +782,7 @@ qr/\[alert\] \S+ stream lua_code_cache is off; this will hurt performance/,
 
 
 
-=== TEST 22: cosocket connection pool timeout (after Lua VM destroys)
+=== TEST 22: cosocket connection pool cleanup when the Lua VM is destroyed
 --- stream_config eval
     "lua_package_path '$::HtmlDir/?.lua;./?.lua;;';"
 --- stream_server_config
@@ -803,7 +806,7 @@ function go(port)
 
     ngx.say("connected: ", ok, ", reused: ", sock:getreusedtimes())
 
-    local req = "flush_all\r\n"
+    local req = "get __nil\r\n"
 
     local bytes, err = sock:send(req)
     if not bytes then
@@ -820,7 +823,7 @@ function go(port)
         ngx.say("failed to receive a line: ", err, " [", part, "]")
     end
 
-    local ok, err = sock:setkeepalive(1)
+    local ok, err = sock:setkeepalive(0)
     if not ok then
         ngx.say("failed to set reusable: ", err)
     end
@@ -828,7 +831,7 @@ end
 --- stream_response
 connected: 1, reused: 0
 request sent: 11
-received: OK
+received: END
 --- no_error_log
 [error]
 stream lua tcp socket keepalive max idle timeout
@@ -866,7 +869,7 @@ function go(port)
 
     ngx.say("connected: ", ok, ", reused: ", sock:getreusedtimes())
 
-    local req = "flush_all\r\n"
+    local req = "get __nil\r\n"
 
     local bytes, err = sock:send(req)
     if not bytes then
@@ -892,7 +895,7 @@ end
 --- stream_response
 connected: 1, reused: 0
 request sent: 11
-received: OK
+received: END
 --- no_error_log
 [error]
 --- error_log eval

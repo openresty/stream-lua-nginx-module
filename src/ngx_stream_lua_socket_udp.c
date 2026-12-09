@@ -289,8 +289,9 @@ ngx_stream_lua_socket_udp_bind(lua_State *L)
     text = (u_char *) luaL_checklstring(L, 2, &len);
     if (n == 3) {
         port = luaL_checkinteger(L, 3);
-        if (port <= 0 || port > 65535)
+        if (port <= 0 || port > 65535) {
             return luaL_error(L, "bad port number: %d", port);
+        }
     }
 
     local = ngx_stream_lua_parse_addr(L, text, len, port);
@@ -1304,6 +1305,8 @@ static void
 ngx_stream_lua_socket_udp_finalize(ngx_stream_lua_request_t *r,
     ngx_stream_lua_socket_udp_upstream_t *u)
 {
+    ngx_stream_lua_ctx_t  *ctx;
+
     ngx_log_debug0(NGX_LOG_DEBUG_STREAM, r->connection->log, 0,
                    "stream lua finalize socket");
 
@@ -1327,7 +1330,30 @@ ngx_stream_lua_socket_udp_finalize(ngx_stream_lua_request_t *r,
                        "lua close socket connection");
 
         ngx_close_connection(u->udp_connection.connection);
-        u->udp_connection.connection = NULL;
+    }
+
+    /*
+     * The stream subsystem owns raw downstream connections, but the Lua
+     * handle must not retain request-owned pointers after finalization.
+     */
+    u->udp_connection.connection = NULL;
+
+    if (u->raw_downstream) {
+        ctx = ngx_stream_lua_get_module_ctx(r, ngx_stream_lua_module);
+        if (ctx && ctx->downstream == u) {
+            ctx->downstream = NULL;
+        }
+
+        if (u->co_ctx) {
+            if (u->co_ctx->data == u) {
+                u->co_ctx->cleanup = NULL;
+                u->co_ctx->data = NULL;
+            }
+
+            u->co_ctx = NULL;
+        }
+
+        u->request = NULL;
     }
 
     if (u->waiting) {
@@ -2035,8 +2061,15 @@ ngx_stream_lua_udp_resolve_cleanup(void *data)
         return;
     }
 
-    /* postpone free the rctx in the handler */
+    /* A resolver callback may still be walking the list of waiters. */
+    u->resolved->ctx = NULL;
     rctx->handler = ngx_resolve_name_done;
+
+    if (rctx->event && rctx->event->timer_set) {
+        /* Bypass the lazy timer update when the old deadline is near. */
+        ngx_del_timer(rctx->event);
+        ngx_add_timer(rctx->event, 0);
+    }
 }
 
 

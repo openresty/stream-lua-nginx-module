@@ -16,7 +16,7 @@ if ($openssl_version =~ m/\bBoringSSL\b/) {
 }
 
 $ENV{TEST_NGINX_HTML_DIR} ||= html_dir();
-$ENV{TEST_NGINX_SERVER_SSL_PORT} ||= 12345;
+$ENV{TEST_NGINX_SERVER_SSL_PORT} ||= Test::Nginx::Util::gen_rand_port();
 $ENV{TEST_NGINX_CERT_DIR} ||= dirname(realpath(abs_path(__FILE__)));
 
 log_level 'debug';

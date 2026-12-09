@@ -8,15 +8,23 @@ on:
 
 jobs:
   test:
-    name: ${{ matrix.name }}
-    runs-on: ubuntu-latest
+    name: nginx ${{ matrix.NGINX_VERSION }} + ${{ matrix.variant.name }}
+    runs-on: ubuntu-22.04
 
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: "nginx 1.31.6 + OpenSSL"
-            NGINX_VERSION: "1.31.6"
+        NGINX_VERSION: ["1.31.9"]
+        variant:
+          - name: OpenSSL
+          - name: OpenSSL + mockeagain rw
+            mockeagain: rw
+          - name: OpenSSL + mockeagain r
+            mockeagain: r
+          - name: OpenSSL + mockeagain w
+            mockeagain: w
+          - name: OpenSSL + ASan
+            asan: "1"
 
     services:
       redis:
@@ -27,6 +35,7 @@ jobs:
     env:
       JOBS: 3
       NGX_BUILD_JOBS: 3
+      NGX_BUILD_ASAN: ${{ matrix.variant.asan }}
       CC: gcc
       LUAJIT_PREFIX: /opt/luajit21
       LUAJIT_LIB: /opt/luajit21/lib
@@ -40,6 +49,7 @@ jobs:
       OPENSSL_INC: /usr/local/openresty/openssl3/include
       LIBDRIZZLE_LIB: /opt/drizzle/lib
       TEST_NGINX_SLEEP: "0.006"
+      TEST_NGINX_RANDOMIZE: "1"
       TEST_NGINX_SKIP_COSOCKET_LOG_TEST: "1"
       MALLOC_PERTURB_: "9"
 
@@ -54,7 +64,7 @@ jobs:
             libtest-base-perl libtext-diff-perl liburi-perl libwww-perl \
             libtest-longstring-perl liblist-moreutils-perl \
             libgd-dev wget \
-            lsb-release gnupg ca-certificates dnsutils
+            lsb-release gnupg ca-certificates dnsutils dnsmasq-base
 
       - name: Install Perl test modules
         run: |
@@ -90,10 +100,11 @@ jobs:
           git clone --depth=1 https://github.com/openresty/lua-resty-core.git        ../lua-resty-core
           git clone --depth=1 https://github.com/openresty/lua-resty-lrucache.git    ../lua-resty-lrucache
 
+          git clone --depth=1 https://github.com/openresty/openresty-devel-utils.git ../openresty-devel-utils
+          git clone --depth=1 https://github.com/openresty/mockeagain.git ../mockeagain
+
           # Local repos — used directly from the working directory
           git clone --depth=1 https://github.com/openresty/test-nginx.git
-          git clone --depth=1 https://github.com/openresty/openresty-devel-utils.git
-          git clone --depth=1 https://github.com/openresty/mockeagain.git
           git clone --depth=1 https://github.com/openresty/lua-cjson.git lua-cjson
           git clone -b v2.1-agentzh --depth=1 https://github.com/openresty/luajit2.git luajit2
 
@@ -116,16 +127,28 @@ jobs:
           sudo ip route add prohibit 0.0.0.1/32
           sudo sysctl -w kernel.pid_max=10000
 
+      - name: Start the test DNS resolver
+        run: |
+          # Answer localhost locally and forward other names to the runner's DNS.
+          sudo dnsmasq --conf-file=/dev/null --bind-interfaces --listen-address=127.0.0.1 \
+            --no-hosts --host-record=localhost,127.0.0.1,::1
+          dig +short @127.0.0.1 localhost A | grep -Fx 127.0.0.1
+
       - name: Build LuaJIT
         run: |
           cd luajit2
-          make -j$JOBS CCDEBUG=-g Q= PREFIX=$LUAJIT_PREFIX CC=$CC \
-            XCFLAGS='-DLUA_USE_APICHECK -DLUA_USE_ASSERT -msse4.2' \
+          xcflags='-DLUA_USE_APICHECK -DLUA_USE_ASSERT -msse4.2'
+          if [[ "$NGX_BUILD_ASAN" == 1 ]]; then
+            xcflags+=" -DLUAJIT_USE_SYSMALLOC"
+          fi
+          make -j"$JOBS" CCDEBUG=-g Q= PREFIX="$LUAJIT_PREFIX" CC="$CC" \
+            XCFLAGS="$xcflags" \
             > build.log 2>&1 || (cat build.log && exit 1)
-          sudo make install PREFIX=$LUAJIT_PREFIX > build.log 2>&1 || (cat build.log && exit 1)
+          sudo make install PREFIX="$LUAJIT_PREFIX" > build.log 2>&1 || (cat build.log && exit 1)
+          cd ..
 
       - name: Build mockeagain
-        run: cd mockeagain && make CC=$CC -j$JOBS
+        run: make -C ../mockeagain CC="$CC" -j"$JOBS"
 
       - name: Build lua-cjson
         run: cd lua-cjson && make -j$JOBS && sudo make install
@@ -133,18 +156,52 @@ jobs:
       - name: Build nginx
         run: |
           export LD_LIBRARY_PATH=$LUAJIT_LIB:$LD_LIBRARY_PATH
-          export PATH=$PWD/work/nginx/sbin:$PWD/openresty-devel-utils:$PATH
+          export PATH=$PWD/work/nginx/sbin:$PWD/../openresty-devel-utils:$PATH
           export NGX_BUILD_CC=$CC
           sh util/build.sh ${{ matrix.NGINX_VERSION }} > build.log 2>&1 || (cat build.log && exit 1)
           nginx -V
-          ldd $(which nginx) | grep -E 'luajit|ssl|pcre'
+          ldd "$(command -v nginx)" | grep -E 'luajit|ssl|pcre|libasan'
 
       - name: Run tests
+        env:
+          MOCKEAGAIN_MODE: ${{ matrix.variant.mockeagain }}
+          TEST_NGINX_RESOLVER: 127.0.0.1
         run: |
-          export LD_LIBRARY_PATH=$LUAJIT_LIB:$PWD/mockeagain:$LD_LIBRARY_PATH
-          export PATH=$PWD/work/nginx/sbin:$PWD/openresty-devel-utils:$PATH
-          export LD_PRELOAD=$PWD/mockeagain/mockeagain.so
-          export TEST_NGINX_RESOLVER=8.8.4.4
-          dig +short @$TEST_NGINX_RESOLVER openresty.org || exit 0
-          dig +short @$TEST_NGINX_RESOLVER agentzh.org || exit 0
-          /usr/bin/env perl $(command -v prove) -I. -Itest-nginx/lib -r t/
+          export TEST_NGINX_BINARY="$PWD/work/nginx/sbin/nginx"
+          export PATH="$PWD/work/nginx/sbin:$PWD/../openresty-devel-utils:$PATH"
+          export LD_LIBRARY_PATH="$LUAJIT_LIB:$PWD/../mockeagain${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          mockeagain_so="$PWD/../mockeagain/mockeagain.so"
+          test -s "$mockeagain_so"
+          if [[ -n "$MOCKEAGAIN_MODE" ]]; then
+            export MOCKEAGAIN="$MOCKEAGAIN_MODE"
+            export TEST_NGINX_EVENT_TYPE=poll
+            export TEST_NGINX_POSTPONE_OUTPUT=1
+            export LD_PRELOAD="$mockeagain_so"
+          elif [[ "$NGX_BUILD_ASAN" == 1 ]]; then
+            mkdir -p asan-logs
+            # Test::Nginx parses comma-separated options to tag each test's log.
+            export ASAN_OPTIONS="detect_leaks=0,halt_on_error=1,log_exe_name=true,log_path=$PWD/asan-logs/asan"
+            export TEST_NGINX_TIMEOUT=10
+            export TEST_NGINX_GC_STRESS=1
+            # Keep libasan first when socket tests add mockeagain to nginx.
+            # The HUP readiness probe runs curl and must not inherit this preload.
+            libasan=$(ldd "$TEST_NGINX_BINARY" | awk '$1 ~ /^libasan\.so/ {print $3}')
+            test -f "$libasan"
+            export TEST_NGINX_LD_PRELOAD="$libasan"
+          fi
+          prove_flags=(-j"$JOBS" -I. -It/lib -Itest-nginx/inc -Itest-nginx/lib)
+          prove "${prove_flags[@]}" -r t/
+          if [[ "$MOCKEAGAIN_MODE" == r ]]; then
+            unset TEST_NGINX_SKIP_COSOCKET_LOG_TEST
+            prove "${prove_flags[@]}" t/501-tcp-socket-timeout.t
+          fi
+
+      - name: Check ASan reports
+        if: ${{ !cancelled() && matrix.variant.asan == '1' }}
+        run: |
+          shopt -s nullglob
+          reports=(asan-logs/*)
+          if (( ${#reports[@]} )); then
+            cat -- "${reports[@]}"
+            exit 1
+          fi

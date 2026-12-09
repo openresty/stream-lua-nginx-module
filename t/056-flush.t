@@ -13,7 +13,7 @@ use Test::Nginx::Socket::Lua::Stream;
 
 repeat_each(2);
 
-plan tests => repeat_each() * 12;
+plan tests => repeat_each() * 21;
 
 #no_diff();
 no_long_string();
@@ -30,11 +30,15 @@ __DATA__
             ngx.log(ngx.ERR, "flush failed: ", err)
             return
         end
+
+        -- The first free chain link may be the empty flush marker.
         ngx.say("hiya")
+        ngx.say("done")
     }
 --- stream_response
 hello, world
 hiya
+done
 --- no_error_log
 [error]
 --- error_log
@@ -208,3 +212,83 @@ qr/lua flush requires waiting: buffered 0x[0-9a-f]+, delayed:1/,
 --- no_error_log
 [error]
 --- timeout: 4
+
+
+
+=== TEST 7: a preread coroutine can decline after flushing
+--- stream_server_config
+    preread_by_lua_block {
+        local co = coroutine.create(function()
+            ngx.say("preread")
+            assert(ngx.flush(true))
+            return ngx.exit(ngx.DECLINED)
+        end)
+        assert(coroutine.resume(co))
+    }
+    content_by_lua_block {
+        ngx.say("content")
+    }
+--- stream_response
+preread
+content
+--- no_error_log
+[error]
+
+
+
+=== TEST 8: drain the final response after a TCP half-close
+--- stream_config
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        content_by_lua_block {
+            local sock = assert(ngx.req.socket())
+            assert(sock:receive("*a") == "request")
+            assert(ngx.print(string.rep("reply", 100)))
+        }
+    }
+--- stream_server_config
+    content_by_lua_block {
+        local sock = assert(ngx.socket.connect("127.0.0.1",
+                                               $TEST_NGINX_RAND_PORT_1))
+        assert(sock:send("request"))
+        assert(sock:shutdown("send"))
+        local reply = assert(sock:receive("*a"))
+        assert(reply == string.rep("reply", 100))
+        ngx.say(#reply)
+    }
+--- stream_response
+500
+--- no_error_log
+[error]
+
+
+
+=== TEST 9: preread receives the next request after a flush
+--- stream_config
+    server {
+        listen 127.0.0.1:$TEST_NGINX_RAND_PORT_1;
+        preread_by_lua_block {
+            ngx.say("ready")
+            assert(ngx.flush(true))
+            local sock = assert(ngx.req.socket())
+            assert(sock:receive(4) == "ping")
+            return ngx.exit(ngx.DECLINED)
+        }
+        content_by_lua_block {
+            ngx.say("pong")
+        }
+    }
+--- stream_server_config
+    content_by_lua_block {
+        local sock = assert(ngx.socket.connect("127.0.0.1",
+                                               $TEST_NGINX_RAND_PORT_1))
+        assert(sock:receive() == "ready")
+        assert(sock:send("pi"))
+        ngx.sleep(0.02)
+        assert(sock:send("ng"))
+        ngx.say(assert(sock:receive()))
+    }
+--- stream_response
+pong
+--- no_error_log
+[error]

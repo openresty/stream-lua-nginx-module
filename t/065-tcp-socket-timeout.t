@@ -1,22 +1,8 @@
 # vim:set ft= ts=4 sw=4 et fdm=marker:
 
+use t::Mockeagain;
+
 BEGIN {
-    if (!defined $ENV{LD_PRELOAD}) {
-        $ENV{LD_PRELOAD} = '';
-    }
-
-    if ($ENV{LD_PRELOAD} !~ /\bmockeagain\.so\b/) {
-        $ENV{LD_PRELOAD} = "mockeagain.so $ENV{LD_PRELOAD}";
-    }
-
-    if ($ENV{MOCKEAGAIN} eq 'r') {
-        $ENV{MOCKEAGAIN} = 'rw';
-
-    } else {
-        $ENV{MOCKEAGAIN} = 'w';
-    }
-
-    $ENV{TEST_NGINX_EVENT_TYPE} = 'poll';
     $ENV{MOCKEAGAIN_WRITE_TIMEOUT_PATTERN} = 'get helloworld';
 }
 
@@ -816,7 +802,7 @@ lua tcp socket read timed out
                 ngx.sleep(0.001)
             end
 
-            local bytes, err = sock:send("flush_all")
+            local bytes, err = sock:send("get __nil")
             ngx.say("send: ", bytes, " ", err)
 
             local ok, err = sock:close()

@@ -23,6 +23,7 @@ Table of Contents
 * [TODO](#todo)
 * [Nginx Compatibility](#nginx-compatibility)
 * [Installation](#installation)
+* [Test Suite](#test-suite)
 * [Community](#community)
     * [English Mailing List](#english-mailing-list)
     * [Chinese Mailing List](#chinese-mailing-list)
@@ -161,6 +162,8 @@ behavior.
 * [lua_downstream_skip_openssl_default_verify](https://github.com/openresty/lua-nginx-module#lua_downstream_skip_openssl_default_verify)
 * [lua_socket_connect_timeout](https://github.com/openresty/lua-nginx-module#lua_socket_connect_timeout)
 * [lua_socket_buffer_size](https://github.com/openresty/lua-nginx-module#lua_socket_buffer_size)
+* [lua_socket_max_line_size](#lua_socket_max_line_size)
+* [lua_socket_line_read_timeout](#lua_socket_line_read_timeout)
 * [lua_socket_pool_size](https://github.com/openresty/lua-nginx-module#lua_socket_pool_size)
 * [lua_socket_keepalive_timeout](https://github.com/openresty/lua-nginx-module#lua_socket_keepalive_timeout)
 * [lua_socket_log_errors](https://github.com/openresty/lua-nginx-module#lua_socket_log_errors)
@@ -172,6 +175,9 @@ behavior.
 * [lua_ssl_trusted_certificate](https://github.com/openresty/lua-nginx-module#lua_ssl_trusted_certificate)
 * [lua_ssl_verify_depth](https://github.com/openresty/lua-nginx-module#lua_ssl_verify_depth)
 * [lua_ssl_key_log](https://github.com/openresty/lua-nginx-module#lua_ssl_key_log)
+  On Unix, the key log file must be owned by the effective user of the nginx
+  master process and allow access only to its owner. New files use mode 0600
+  subject to the process umask.
 * [lua_ssl_conf_command](https://github.com/openresty/lua-nginx-module#lua_ssl_conf_command)
 * [lua_upstream_skip_openssl_default_verify](https://github.com/openresty/lua-nginx-module#lua_upstream_skip_openssl_default_verify)
 * [lua_check_client_abort](https://github.com/openresty/lua-nginx-module#lua_check_client_abort)
@@ -190,6 +196,38 @@ purpose instead.
 **Note:** the lingering close directive that used to exist in older version of
 `stream_lua_nginx_module` has been removed and can now be simulated with the
 newly added [tcpsock:shutdown](#tcpsockshutdown) API if necessary.
+
+lua_socket_max_line_size
+------------------------
+
+**syntax:** *lua_socket_max_line_size size*
+
+**default:** *lua_socket_max_line_size 0*
+
+**context:** *stream, server*
+
+Sets the maximum number of bytes that a single TCP cosocket `receive()` or
+`receive("*l")` operation may consume before its terminating newline. The
+limit includes carriage returns even though line mode omits them from the
+returned string. Exceeding the limit returns `nil`, `"line too long"`, and the
+bounded partial line, then closes the socket's read side. A value of `0`
+disables the limit.
+
+[Back to TOC](#table-of-contents)
+
+lua_socket_line_read_timeout
+----------------------------
+
+**syntax:** *lua_socket_line_read_timeout time*
+
+**default:** *lua_socket_line_read_timeout 0*
+
+**context:** *stream, server*
+
+Sets a total time limit for a single TCP cosocket `receive()` or
+`receive("*l")` operation. A value of `0` disables the total time limit.
+The socket read timeout still limits how long the operation can wait for
+more data. Partial reads do not extend the total time limit.
 
 [Back to TOC](#table-of-contents)
 
@@ -338,6 +376,61 @@ Only raw request sockets are supported, for obvious reasons. The `raw` argument 
 is ignored and the raw request socket is always returned. Unlike ngx_http_lua,
 you can still call output API functions like `ngx.say`, `ngx.print`, and `ngx.flush`
 after acquiring the raw request socket via this function.
+
+When a preread handler finishes, subsequent stream handlers receive the
+bytes left unread by Lua, including bytes the TCP cosocket read ahead while
+looking for a newline or a `receiveuntil` delimiter.
+
+Configure at most one of `pass` and `proxy_pass` in each `server` block.
+With `pass`, Lua can consume a routing line or a complete
+delimiter-terminated header and pass the following payload to the destination
+listener, even when both arrive in one write.
+
+nginx requires an empty core preread buffer at handoff. To strip a routing
+prefix before `ssl_preread` selects a virtual server by SNI, set
+`preread_by_lua_no_postpone on` in the `stream` block. When `ssl_preread`
+can select a sibling `pass` server by name on that address, Lua leaves the
+following ClientHello on the socket for SNI routing. An unnamed default
+`pass` server has no effect on disconnect monitoring in a named sibling.
+With `ssl_preread off`, a sibling server's `pass` directive has no effect
+on Lua reads or disconnect monitoring in the current server.
+
+This SNI handoff requires a backend where nginx can inspect the ClientHello
+with `MSG_PEEK`. On a consuming backend such as `poll`, a later
+`ssl_preread` handler reads the ClientHello into the core buffer and
+`pass` rejects the connection. On those backends, configure `pass` in
+the server running Lua. Have Lua choose the destination from the routing
+prefix, then call `ngx.exit(ngx.OK)` to skip the remaining preread handlers.
+
+The router can `peek` at the routing prefix before reading it. On TLS and
+other connections where the core buffers the peeked bytes, consume that prefix
+before handoff. A size-limited `receiveuntil` iterator can retain a partial
+delimiter, so finish the delimiter read before passing the connection.
+
+Canceling a light thread with a pending TCP request socket operation closes the
+Lua socket. If another thread is waiting on the same socket, its operation
+returns `nil, "closed"`. A pending receive also returns its partial input,
+including any unmatched prefix of a `receiveuntil` delimiter.
+
+With `lua_check_client_abort on`, a subsequent disconnect invokes the
+`ngx.on_abort` callback or stops the session's light threads if no callback
+was registered. Input arriving after cancellation in the preread phase
+remains available to subsequent stream handlers. Once the preread buffer is
+full, the monitor leaves further input on the connection. A TLS
+`close_notify` can then remain unread until the next handler reads from the
+connection. When the current server uses `pass`, the monitor leaves
+application data on the connection for the destination listener. When a
+sibling uses `pass`, the monitor follows the core's preread behavior. On
+a TLS-terminated proxy it can buffer application data and observe the
+following `close_notify` while preserving those bytes for the proxy. In the
+content phase, the monitor discards input arriving after cancellation.
+
+After a successful TCP receive, a client half-close can trigger the callback
+while unread input remains available to Lua.
+After a successful TLS receive, the monitor can process a subsequent
+`close_notify` while TCP remains open. Application data preceding the alert
+stays available to the next socket read. The monitor can observe the alert
+once the reader has consumed those TLS records.
 
 When the stream server is in UDP mode, reading from the downstream socket returned by the
 `ngx.req.socket` call will only return the content of a single packet. Therefore
@@ -614,6 +707,28 @@ make install
 You may use `--without-http` if you do not wish to use this module with the
 "http" subsystem. ngx_stream_lua will work perfectly fine without the "http"
 subsystem.
+
+[Back to TOC](#table-of-contents)
+
+Test Suite
+==========
+
+The receiveuntil regressions in `t/066-socket-receiveuntil.t` and
+`t/084-inclusive-receiveuntil.t` cover partial delimiters across chunked
+reads, timeout retries, iterator collection, and switching to `receive`,
+`receiveany`, or another iterator. Pending delimiter bytes are restored to
+the receive buffer before returning to Lua, so switching readers or
+collecting an iterator does not discard unread data. These tests require
+a local memcached service on port 11211.
+
+The coroutine cleanup regression in `t/197-coroutine-request-cleanup.t`
+checks that client disconnects and `ngx.exit` cancel pending sleep timers
+owned by ordinary coroutines in both the preread and content phases,
+including nesting across coroutine context list parts. It uses a local
+stream listener and shared-dictionary/semaphore barriers, so no Redis or
+memcached service is required. A debug build checks the exact timer cleanup
+log; an ASan build also detects dangling timer nodes after session memory
+is freed.
 
 [Back to TOC](#table-of-contents)
 
