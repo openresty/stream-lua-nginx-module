@@ -74,14 +74,14 @@ ngx_stream_lua_ffi_get_upstream_ssl_pointer(ngx_stream_lua_request_t *r,
     if (r->session->upstream == NULL
         || r->session->upstream->peer.connection == NULL)
     {
-        *err = "not upstream";
+        *err = "bad upstream";
         return NULL;
     }
 
     c = r->session->upstream->peer.connection;
 
     if (c->ssl == NULL || c->ssl->connection == NULL) {
-        *err = "not ssl connection";
+        *err = "bad ssl connection";
         return NULL;
     }
 

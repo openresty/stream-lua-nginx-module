@@ -505,17 +505,22 @@ int
 ngx_stream_lua_ffi_proxy_ssl_get_tls1_version(ngx_stream_lua_request_t *r,
     char **err)
 {
-    ngx_stream_upstream_t           *u;
     ngx_ssl_conn_t                  *ssl_conn;
     ngx_connection_t                *c;
 
-    u = r->session->upstream;
-    if (u == NULL) {
+    if (r == NULL || r->session == NULL) {
         *err = "bad request";
         return NGX_ERROR;
     }
 
-    c = u->peer.connection;
+    if (r->session->upstream == NULL
+        || r->session->upstream->peer.connection == NULL)
+    {
+        *err = "bad upstream";
+        return NGX_ERROR;
+    }
+
+    c = r->session->upstream->peer.connection;
     if (c == NULL || c->ssl == NULL) {
         *err = "bad upstream connection";
         return NGX_ERROR;
@@ -537,17 +542,22 @@ int
 ngx_stream_lua_ffi_proxy_ssl_clear_certs(ngx_stream_lua_request_t *r,
     char **err)
 {
-    ngx_stream_upstream_t           *u;
     ngx_ssl_conn_t                  *ssl_conn;
     ngx_connection_t                *c;
 
-    u = r->session->upstream;
-    if (u == NULL) {
+    if (r == NULL || r->session == NULL) {
         *err = "bad request";
         return NGX_ERROR;
     }
 
-    c = u->peer.connection;
+    if (r->session->upstream == NULL
+        || r->session->upstream->peer.connection == NULL)
+    {
+        *err = "bad upstream";
+        return NGX_ERROR;
+    }
+
+    c = r->session->upstream->peer.connection;
     if (c == NULL || c->ssl == NULL) {
         *err = "bad upstream connection";
         return NGX_ERROR;
@@ -560,6 +570,7 @@ ngx_stream_lua_ffi_proxy_ssl_clear_certs(ngx_stream_lua_request_t *r,
     }
 
     SSL_certs_clear(ssl_conn);
+
     return NGX_OK;
 }
 
@@ -568,19 +579,24 @@ int
 ngx_stream_lua_ffi_proxy_ssl_set_der_certificate(ngx_stream_lua_request_t *r,
     const char *data, size_t len, char **err)
 {
-    ngx_stream_upstream_t           *u;
     ngx_ssl_conn_t                  *ssl_conn;
     ngx_connection_t                *c;
     BIO                             *bio = NULL;
     X509                            *x509 = NULL;
 
-    u = r->session->upstream;
-    if (u == NULL) {
+    if (r == NULL || r->session == NULL) {
         *err = "bad request";
         return NGX_ERROR;
     }
 
-    c = u->peer.connection;
+    if (r->session->upstream == NULL
+        || r->session->upstream->peer.connection == NULL)
+    {
+        *err = "bad upstream";
+        return NGX_ERROR;
+    }
+
+    c = r->session->upstream->peer.connection;
     if (c == NULL || c->ssl == NULL) {
         *err = "bad upstream connection";
         return NGX_ERROR;
@@ -653,19 +669,24 @@ int
 ngx_stream_lua_ffi_proxy_ssl_set_der_private_key(ngx_stream_lua_request_t *r,
     const char *data, size_t len, char **err)
 {
-    ngx_stream_upstream_t           *u;
     ngx_ssl_conn_t                  *ssl_conn;
     ngx_connection_t                *c;
     BIO                             *bio = NULL;
     EVP_PKEY                        *pkey = NULL;
 
-    u = r->session->upstream;
-    if (u == NULL) {
+    if (r == NULL || r->session == NULL) {
         *err = "bad request";
         return NGX_ERROR;
     }
 
-    c = u->peer.connection;
+    if (r->session->upstream == NULL
+        || r->session->upstream->peer.connection == NULL)
+    {
+        *err = "bad upstream";
+        return NGX_ERROR;
+    }
+
+    c = r->session->upstream->peer.connection;
     if (c == NULL || c->ssl == NULL) {
         *err = "bad upstream connection";
         return NGX_ERROR;
@@ -724,19 +745,24 @@ ngx_stream_lua_ffi_proxy_ssl_set_cert(ngx_stream_lua_request_t *r,
 #else
     int                i;
 #endif
-    ngx_stream_upstream_t           *u;
     ngx_ssl_conn_t                  *ssl_conn;
     ngx_connection_t                *c;
     X509                            *x509 = NULL;
     STACK_OF(X509)                  *chain = cdata;
 
-    u = r->session->upstream;
-    if (u == NULL) {
+    if (r == NULL || r->session == NULL) {
         *err = "bad request";
         return NGX_ERROR;
     }
 
-    c = u->peer.connection;
+    if (r->session->upstream == NULL
+        || r->session->upstream->peer.connection == NULL)
+    {
+        *err = "bad upstream";
+        return NGX_ERROR;
+    }
+
+    c = r->session->upstream->peer.connection;
     if (c == NULL || c->ssl == NULL) {
         *err = "bad upstream connection";
         return NGX_ERROR;
@@ -797,18 +823,23 @@ int
 ngx_stream_lua_ffi_proxy_ssl_set_priv_key(ngx_stream_lua_request_t *r,
     void *cdata, char **err)
 {
-    ngx_stream_upstream_t           *u;
     ngx_ssl_conn_t                  *ssl_conn;
     ngx_connection_t                *c;
     EVP_PKEY                        *pkey = NULL;
 
-    u = r->session->upstream;
-    if (u == NULL) {
+    if (r == NULL || r->session == NULL) {
         *err = "bad request";
         return NGX_ERROR;
     }
 
-    c = u->peer.connection;
+    if (r->session->upstream == NULL
+        || r->session->upstream->peer.connection == NULL)
+    {
+        *err = "bad upstream";
+        return NGX_ERROR;
+    }
+
+    c = r->session->upstream->peer.connection;
     if (c == NULL || c->ssl == NULL) {
         *err = "bad upstream connection";
         return NGX_ERROR;
