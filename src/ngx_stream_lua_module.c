@@ -332,6 +332,16 @@ static ngx_command_t ngx_stream_lua_cmds[] = {
       0,
       (void *) ngx_stream_lua_balancer_handler_file },
 
+#if (NGX_STREAM_SSL && HAVE_NGX_STREAM_BALANCER_EXPORT_PATCH)
+
+    { ngx_string("balancer_ssl_session_cache"),
+      NGX_STREAM_UPS_CONF|NGX_CONF_TAKE1,
+      ngx_conf_set_num_slot,
+      NGX_STREAM_SRV_CONF_OFFSET,
+      offsetof(ngx_stream_lua_srv_conf_t, balancer.ssl_session_cache_size),
+      NULL },
+
+#endif
 
     { ngx_string("lua_socket_keepalive_timeout"),
       NGX_STREAM_MAIN_CONF|NGX_STREAM_SRV_CONF
@@ -1121,6 +1131,10 @@ ngx_stream_lua_create_srv_conf(ngx_conf_t *cf)
      *      lscf->balancer.src = { 0, NULL };
      *      lscf->balancer.src_key = NULL;
      */
+
+#if (NGX_STREAM_SSL && HAVE_NGX_STREAM_BALANCER_EXPORT_PATCH)
+    conf->balancer.ssl_session_cache_size = NGX_CONF_UNSET_UINT;
+#endif
 
     conf->enable_code_cache  = NGX_CONF_UNSET;
     conf->check_client_abort = NGX_CONF_UNSET;

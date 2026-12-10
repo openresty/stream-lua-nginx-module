@@ -46,6 +46,40 @@ struct ngx_stream_lua_balancer_peer_data_s {
 
 
 #if (NGX_STREAM_SSL && HAVE_NGX_STREAM_BALANCER_EXPORT_PATCH)
+/*
+ * Per-worker TLS sessions for dynamically selected upstream peers.
+ */
+
+#if OPENSSL_VERSION_NUMBER >= 0x40000000L && !defined(LIBRESSL_VERSION_NUMBER)
+#define NGX_STREAM_LUA_HAVE_SSL_GET0_ALPN_PROTOS  1
+#endif
+
+
+typedef struct {
+    ngx_str_node_t                        sn;
+    ngx_queue_t                           queue;
+    ngx_ssl_session_t                    *session;
+} ngx_stream_lua_balancer_ssl_node_t;
+
+
+struct ngx_stream_lua_balancer_ssl_cache_s {
+    ngx_rbtree_t                          tree;
+    ngx_rbtree_node_t                     sentinel;
+    ngx_queue_t                           queue;
+    ngx_uint_t                            nelts;
+    ngx_uint_t                            max;
+};
+
+
+typedef struct {
+    ngx_stream_lua_balancer_ssl_cache_t  *cache;
+    ngx_str_t                             key;
+    uint32_t                              hash;
+} ngx_stream_lua_balancer_ssl_peer_t;
+
+
+static ngx_int_t ngx_stream_lua_balancer_ssl_init(ngx_conf_t *cf,
+    ngx_stream_lua_srv_conf_t *lscf);
 static ngx_int_t ngx_stream_lua_balancer_set_session(ngx_peer_connection_t *pc,
     void *data);
 static void ngx_stream_lua_balancer_save_session(ngx_peer_connection_t *pc,
@@ -71,6 +105,11 @@ static ngx_int_t ngx_stream_lua_balancer_by_chunk(lua_State *L,
     ngx_stream_lua_request_t *r);
 void ngx_stream_lua_balancer_free_peer(ngx_peer_connection_t *pc, void *data,
     ngx_uint_t state);
+
+
+#if (NGX_STREAM_SSL && HAVE_NGX_STREAM_BALANCER_EXPORT_PATCH)
+static int  ngx_stream_lua_balancer_ssl_index = -1;
+#endif
 
 
 ngx_int_t
@@ -227,6 +266,15 @@ static ngx_int_t
 ngx_stream_lua_balancer_init(ngx_conf_t *cf,
     ngx_stream_upstream_srv_conf_t *us)
 {
+#if (NGX_STREAM_SSL && HAVE_NGX_STREAM_BALANCER_EXPORT_PATCH)
+    ngx_stream_lua_srv_conf_t  *lscf;
+
+    lscf = ngx_stream_conf_upstream_srv_conf(us, ngx_stream_lua_module);
+    if (ngx_stream_lua_balancer_ssl_init(cf, lscf) != NGX_OK) {
+        return NGX_ERROR;
+    }
+#endif
+
     if (ngx_stream_upstream_init_round_robin(cf, us) != NGX_OK) {
         return NGX_ERROR;
     }
@@ -474,13 +522,295 @@ ngx_stream_lua_balancer_free_peer(ngx_peer_connection_t *pc, void *data,
 
 
 #if (NGX_STREAM_SSL && HAVE_NGX_STREAM_BALANCER_EXPORT_PATCH)
+static void
+ngx_stream_lua_balancer_ssl_remove(ngx_stream_lua_balancer_ssl_cache_t *cache,
+    ngx_stream_lua_balancer_ssl_node_t *node)
+{
+    ngx_rbtree_delete(&cache->tree, &node->sn.node);
+    ngx_queue_remove(&node->queue);
+    ngx_ssl_free_session(node->session);
+    ngx_free(node);
+    cache->nelts--;
+}
+
+
+static void
+ngx_stream_lua_balancer_ssl_cleanup(void *data)
+{
+    ngx_stream_lua_balancer_ssl_cache_t  *cache = data;
+
+    ngx_queue_t                         *q;
+    ngx_stream_lua_balancer_ssl_node_t  *node;
+
+    while (!ngx_queue_empty(&cache->queue)) {
+        q = ngx_queue_last(&cache->queue);
+        node = ngx_queue_data(q, ngx_stream_lua_balancer_ssl_node_t, queue);
+        ngx_stream_lua_balancer_ssl_remove(cache, node);
+    }
+}
+
+
+static ngx_int_t
+ngx_stream_lua_balancer_ssl_init(ngx_conf_t *cf,
+    ngx_stream_lua_srv_conf_t *lscf)
+{
+    ngx_pool_cleanup_t                   *cln;
+    ngx_stream_lua_balancer_ssl_cache_t  *cache;
+
+#if (nginx_version >= 1031000 && !NGX_STREAM_PROXY_SSL_ALPN_CTX                \
+     && !NGX_STREAM_LUA_HAVE_SSL_GET0_ALPN_PROTOS)
+    /* The configured upstream ALPN list can vary for each connection. */
+    if (lscf->balancer.ssl_session_cache_size != NGX_CONF_UNSET_UINT
+        && lscf->balancer.ssl_session_cache_size != 0)
+    {
+        ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
+                           "balancer_ssl_session_cache requires access to "
+                           "the upstream ALPN list");
+        return NGX_ERROR;
+    }
+
+    return NGX_OK;
+#endif
+
+    ngx_conf_init_uint_value(lscf->balancer.ssl_session_cache_size, 256);
+
+    if (lscf->balancer.ssl_session_cache_size == 0) {
+        return NGX_OK;
+    }
+
+    if (ngx_stream_lua_balancer_ssl_index == -1) {
+        ngx_stream_lua_balancer_ssl_index =
+            SSL_get_ex_new_index(0, NULL, NULL, NULL, NULL);
+
+        if (ngx_stream_lua_balancer_ssl_index == -1) {
+            return NGX_ERROR;
+        }
+    }
+
+    cln = ngx_pool_cleanup_add(cf->pool, sizeof(*cache));
+    if (cln == NULL) {
+        return NGX_ERROR;
+    }
+
+    cache = cln->data;
+    ngx_rbtree_init(&cache->tree, &cache->sentinel,
+                    ngx_str_rbtree_insert_value);
+    ngx_queue_init(&cache->queue);
+    cache->nelts = 0;
+    cache->max = lscf->balancer.ssl_session_cache_size;
+    cln->handler = ngx_stream_lua_balancer_ssl_cleanup;
+
+    lscf->balancer.ssl_sessions = cache;
+
+    return NGX_OK;
+}
+
+
+static void
+ngx_stream_lua_balancer_ssl_save(ngx_connection_t *c)
+{
+    ngx_queue_t                          *q;
+    ngx_ssl_session_t                    *session;
+    ngx_stream_lua_balancer_ssl_node_t   *node, *last;
+    ngx_stream_lua_balancer_ssl_peer_t   *peer;
+    ngx_stream_lua_balancer_ssl_cache_t  *cache;
+
+    peer = SSL_get_ex_data(c->ssl->connection,
+                           ngx_stream_lua_balancer_ssl_index);
+    cache = peer->cache;
+
+    /* TLS 1.3 tickets can arrive after the upstream request has finished. */
+    session = ngx_ssl_get_session(c);
+    if (session == NULL) {
+        return;
+    }
+
+    node = (ngx_stream_lua_balancer_ssl_node_t *)
+               ngx_str_rbtree_lookup(&cache->tree, &peer->key, peer->hash);
+
+    if (node) {
+        ngx_ssl_free_session(node->session);
+        ngx_queue_remove(&node->queue);
+
+    } else {
+        node = ngx_alloc(sizeof(*node) + peer->key.len, c->log);
+        if (node == NULL) {
+            ngx_ssl_free_session(session);
+            return;
+        }
+
+        if (cache->nelts == cache->max) {
+            q = ngx_queue_last(&cache->queue);
+            last = ngx_queue_data(q, ngx_stream_lua_balancer_ssl_node_t,
+                                  queue);
+            ngx_stream_lua_balancer_ssl_remove(cache, last);
+        }
+
+        node->sn.str.len = peer->key.len;
+        node->sn.str.data = (u_char *) (node + 1);
+        ngx_memcpy(node->sn.str.data, peer->key.data, peer->key.len);
+        node->sn.node.key = peer->hash;
+        ngx_rbtree_insert(&cache->tree, &node->sn.node);
+        cache->nelts++;
+    }
+
+    node->session = session;
+    ngx_queue_insert_head(&cache->queue, &node->queue);
+}
+
+
+static void
+ngx_stream_lua_balancer_ssl_restore(ngx_peer_connection_t *pc,
+    ngx_stream_lua_balancer_ssl_cache_t *cache, ngx_str_t *name,
+    ngx_str_t *alpn)
+{
+    u_char                              *p;
+    size_t                               len;
+    SSL_CTX                             *ctx;
+    const char                          *sni;
+    ngx_uint_t                           i;
+    ngx_str_t                            parts[5];
+    ngx_connection_t                    *c;
+    ngx_ssl_session_t                   *session;
+    ngx_stream_lua_balancer_ssl_node_t  *node;
+    ngx_stream_lua_balancer_ssl_peer_t  *peer;
+
+    c = pc->connection;
+
+    /* A client certificate can change between connections or be reloaded. */
+    if (SSL_get_certificate(c->ssl->connection) != NULL) {
+        return;
+    }
+
+    ctx = SSL_get_SSL_CTX(c->ssl->connection);
+    sni = SSL_get_servername(c->ssl->connection, TLSEXT_NAMETYPE_host_name);
+
+    parts[0].len = pc->socklen;
+    parts[0].data = (u_char *) pc->sockaddr;
+    parts[1].len = pc->local ? pc->local->socklen : 0;
+    parts[1].data = pc->local ? (u_char *) pc->local->sockaddr : NULL;
+    parts[2].len = sni ? ngx_strlen(sni) : 0;
+    parts[2].data = (u_char *) sni;
+    parts[3] = *name;
+    parts[4] = *alpn;
+
+    len = sizeof(ctx);
+    for (i = 0; i < sizeof(parts) / sizeof(ngx_str_t); i++) {
+        len += sizeof(size_t) + parts[i].len;
+    }
+
+    peer = ngx_palloc(c->pool, sizeof(*peer) + len);
+    if (peer == NULL) {
+        return;
+    }
+
+    peer->cache = cache;
+    peer->key.len = len;
+    peer->key.data = (u_char *) (peer + 1);
+    p = ngx_cpymem(peer->key.data, &ctx, sizeof(ctx));
+
+    for (i = 0; i < sizeof(parts) / sizeof(ngx_str_t); i++) {
+        p = ngx_cpymem(p, &parts[i].len, sizeof(size_t));
+        if (parts[i].len) {
+            p = ngx_cpymem(p, parts[i].data, parts[i].len);
+        }
+    }
+
+    if (SSL_set_ex_data(c->ssl->connection, ngx_stream_lua_balancer_ssl_index,
+                        peer)
+        == 0)
+    {
+        return;
+    }
+
+    c->ssl->save_session = ngx_stream_lua_balancer_ssl_save;
+    peer->hash = ngx_crc32_long(peer->key.data, len);
+    node = (ngx_stream_lua_balancer_ssl_node_t *)
+               ngx_str_rbtree_lookup(&cache->tree, &peer->key, peer->hash);
+    if (node == NULL) {
+        return;
+    }
+
+    session = node->session;
+    if (ngx_time() - SSL_SESSION_get_time(session)
+        >= SSL_SESSION_get_timeout(session))
+    {
+        ngx_stream_lua_balancer_ssl_remove(cache, node);
+        return;
+    }
+
+    if (ngx_ssl_set_session(c, session) != NGX_OK) {
+        ngx_stream_lua_balancer_ssl_remove(cache, node);
+        return;
+    }
+
+#ifdef TLS1_3_VERSION
+    /* Offer each TLS 1.3 ticket only once. */
+    if (SSL_SESSION_get_protocol_version(session) == TLS1_3_VERSION) {
+        ngx_stream_lua_balancer_ssl_remove(cache, node);
+        return;
+    }
+#endif
+
+    ngx_queue_remove(&node->queue);
+    ngx_queue_insert_head(&cache->queue, &node->queue);
+}
+
+
 static ngx_int_t
 ngx_stream_lua_balancer_set_session(ngx_peer_connection_t *pc, void *data)
 {
     ngx_stream_lua_balancer_peer_data_t        *bp = data;
 
+    ngx_stream_session_t                 *s;
+    ngx_str_t                             alpn = ngx_null_string;
+#if (NGX_STREAM_PROXY_SSL_ALPN_CTX)
+    ngx_stream_proxy_ctx_t               *pctx;
+#elif (NGX_STREAM_LUA_HAVE_SSL_GET0_ALPN_PROTOS)
+    unsigned int                          alpn_len;
+    const unsigned char                  *protos;
+#endif
+#ifdef HAVE_PROXY_SSL_PATCH
+    ngx_stream_lua_srv_conf_t            *lscf;
+#endif
+    ngx_stream_lua_balancer_ssl_cache_t  *cache;
+
     if (bp->sockaddr && bp->socklen) {
-        /* TODO */
+        s = bp->request->session;
+        pc->connection->ssl->save_session = NULL;
+
+        cache = bp->conf->balancer.ssl_sessions;
+        if (cache == NULL) {
+            return NGX_OK;
+        }
+
+#ifdef HAVE_PROXY_SSL_PATCH
+        lscf = ngx_stream_get_module_srv_conf(s, ngx_stream_lua_module);
+        if (lscf->ups.proxy_ssl_cert_handler
+            || lscf->ups.proxy_ssl_verify_handler)
+        {
+            return NGX_OK;
+        }
+#endif
+
+#if (NGX_STREAM_PROXY_SSL_ALPN_CTX)
+        pctx = ngx_stream_get_module_ctx(s, ngx_stream_proxy_module);
+        if (pctx == NULL) {
+            return NGX_OK;
+        }
+
+        alpn = pctx->ssl_alpn;
+
+#elif (NGX_STREAM_LUA_HAVE_SSL_GET0_ALPN_PROTOS)
+        SSL_get0_alpn_protos(pc->connection->ssl->connection, &protos,
+                             &alpn_len);
+        alpn.data = (u_char *) protos;
+        alpn.len = alpn_len;
+#endif
+
+        ngx_stream_lua_balancer_ssl_restore(pc, cache, &s->upstream->ssl_name,
+                                            &alpn);
+
         return NGX_OK;
     }
 
@@ -494,7 +824,7 @@ ngx_stream_lua_balancer_save_session(ngx_peer_connection_t *pc, void *data)
     ngx_stream_lua_balancer_peer_data_t        *bp = data;
 
     if (bp->sockaddr && bp->socklen) {
-        /* TODO */
+        /* Dynamic peers install a connection-bound session callback. */
         return;
     }
 
