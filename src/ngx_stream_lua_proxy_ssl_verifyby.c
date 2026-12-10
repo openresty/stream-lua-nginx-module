@@ -562,18 +562,23 @@ int
 ngx_stream_lua_ffi_proxy_ssl_set_verify_result(ngx_stream_lua_request_t *r,
     int verify_result, char **err)
 {
-    ngx_stream_upstream_t           *u;
     ngx_ssl_conn_t                  *ssl_conn;
     ngx_connection_t                *c;
     ngx_stream_lua_ssl_ctx_t        *cctx;
 
-    u = r->session->upstream;
-    if (u == NULL) {
+    if (r == NULL || r->session == NULL) {
         *err = "bad request";
         return NGX_ERROR;
     }
 
-    c = u->peer.connection;
+    if (r->session->upstream == NULL
+        || r->session->upstream->peer.connection == NULL)
+    {
+        *err = "bad upstream";
+        return NGX_ERROR;
+    }
+
+    c = r->session->upstream->peer.connection;
     if (c == NULL || c->ssl == NULL) {
         *err = "bad upstream connection";
         return NGX_ERROR;
@@ -605,18 +610,23 @@ int
 ngx_stream_lua_ffi_proxy_ssl_get_verify_result(ngx_stream_lua_request_t *r,
     char **err)
 {
-    ngx_stream_upstream_t           *u;
     ngx_ssl_conn_t                  *ssl_conn;
     ngx_connection_t                *c;
     ngx_stream_lua_ssl_ctx_t        *cctx;
 
-    u = r->session->upstream;
-    if (u == NULL) {
+    if (r == NULL || r->session == NULL) {
         *err = "bad request";
         return NGX_ERROR;
     }
 
-    c = u->peer.connection;
+    if (r->session->upstream == NULL
+        || r->session->upstream->peer.connection == NULL)
+    {
+        *err = "bad upstream";
+        return NGX_ERROR;
+    }
+
+    c = r->session->upstream->peer.connection;
     if (c == NULL || c->ssl == NULL) {
         *err = "bad upstream connection";
         return NGX_ERROR;
@@ -646,19 +656,24 @@ void *
 ngx_stream_lua_ffi_proxy_ssl_get_verify_cert(ngx_stream_lua_request_t *r,
     char **err)
 {
-    ngx_stream_upstream_t           *u;
     ngx_ssl_conn_t                  *ssl_conn;
     ngx_connection_t                *c;
     ngx_stream_lua_ssl_ctx_t        *cctx;
     X509                            *x509;
 
-    u = r->session->upstream;
-    if (u == NULL) {
+    if (r == NULL || r->session == NULL) {
         *err = "bad request";
         return NULL;
     }
 
-    c = u->peer.connection;
+    if (r->session->upstream == NULL
+        || r->session->upstream->peer.connection == NULL)
+    {
+        *err = "bad upstream";
+        return NULL;
+    }
+
+    c = r->session->upstream->peer.connection;
     if (c == NULL || c->ssl == NULL) {
         *err = "bad upstream connection";
         return NULL;
