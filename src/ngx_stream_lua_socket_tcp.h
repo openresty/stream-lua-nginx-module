@@ -178,6 +178,9 @@ struct ngx_stream_lua_socket_tcp_upstream_s {
     unsigned                         ssl_verify:1;
     unsigned                         ssl_session_reuse:1;
 #endif
+
+    off_t                            bytes_sent;
+    off_t                            bytes_received;
 };
 
 
