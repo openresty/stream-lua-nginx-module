@@ -35,18 +35,22 @@
 
 #include <openssl/ssl.h>
 
-#ifdef HAVE_PROXY_SSL_PATCH
+#if defined(HAVE_PROXY_SSL_PATCH) || defined(HAVE_SSL_VERIFY_PATCH)
 
 #if defined(LIBRESSL_VERSION_NUMBER)
 /* do nothing */
 #elif defined(OPENSSL_IS_BORINGSSL)
 /* do nothing */
-#elif defined(SSL_ERROR_WANT_RETRY_VERIFY) &&                                \
-    OPENSSL_VERSION_NUMBER >= 0x30000020uL
+#elif defined(SSL_ERROR_WANT_RETRY_VERIFY)
+#if OPENSSL_VERSION_NUMBER >= 0x30000020uL
 #define  HAVE_LUA_PROXY_SSL 1
 #endif
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+#define HAVE_LUA_SSL_VERIFY 1
+#endif
+#endif
 
-#endif /* HAVE_PROXY_SSL_PATCH */
+#endif
 #endif /* NGX_STREAM_SSL */
 
 #include "ngx_stream_lua_request.h"
@@ -290,11 +294,13 @@ struct ngx_stream_lua_srv_conf_s {
         ngx_str_t                                    ssl_client_hello_src;
         u_char                                      *ssl_client_hello_src_key;
 
+#if HAVE_LUA_SSL_VERIFY
         ngx_stream_lua_srv_conf_handler_pt           ssl_verify_handler;
         ngx_str_t                                    ssl_verify_src;
         u_char                                      *ssl_verify_src_key;
 
         ngx_flag_t  skip_openssl_default_verify;
+#endif
     } srv;
 
 #ifdef HAVE_PROXY_SSL_PATCH

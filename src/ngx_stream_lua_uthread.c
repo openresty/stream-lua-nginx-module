@@ -279,7 +279,9 @@ ngx_stream_lua_uthread_kill(lua_State *L)
                                | NGX_STREAM_LUA_CONTEXT_PREREAD
                                | NGX_STREAM_LUA_CONTEXT_SSL_CLIENT_HELLO
                                | NGX_STREAM_LUA_CONTEXT_SSL_CERT
+#if HAVE_LUA_SSL_VERIFY
                                | NGX_STREAM_LUA_CONTEXT_SSL_VERIFY
+#endif
 #ifdef HAVE_LUA_PROXY_SSL
                                | NGX_STREAM_LUA_CONTEXT_PROXY_SSL_CERT
                                | NGX_STREAM_LUA_CONTEXT_PROXY_SSL_VERIFY

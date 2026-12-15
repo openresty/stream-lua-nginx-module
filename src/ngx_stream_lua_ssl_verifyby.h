@@ -9,6 +9,8 @@
 
 #if (NGX_STREAM_SSL)
 
+#if HAVE_LUA_SSL_VERIFY
+
 ngx_int_t ngx_stream_lua_ssl_verify_handler_inline(
     ngx_stream_lua_request_t *r, ngx_stream_lua_srv_conf_t *lscf, lua_State *L);
 
@@ -22,6 +24,8 @@ char *ngx_stream_lua_ssl_verify_by_lua(ngx_conf_t *cf, ngx_command_t *cmd,
     void *conf);
 
 int ngx_stream_lua_ssl_verify_handler(X509_STORE_CTX *x509_store, void *arg);
+
+#endif
 
 #endif  /* NGX_STREAM_SSL */
 #endif /* _NGX_STREAM_LUA_SSL_VERIFYBY_H_INCLUDED_ */
