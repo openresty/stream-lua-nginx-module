@@ -58,6 +58,12 @@ ngx_stream_lua_ngx_get_phase(lua_State *L)
         lua_pushliteral(L, "ssl_cert");
         break;
 
+#if HAVE_LUA_SSL_VERIFY
+    case NGX_STREAM_LUA_CONTEXT_SSL_VERIFY:
+        lua_pushliteral(L, "ssl_verify");
+        break;
+#endif
+
     case NGX_STREAM_LUA_CONTEXT_PREREAD:
         lua_pushliteral(L, "preread");
         break;
