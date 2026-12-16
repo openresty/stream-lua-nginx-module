@@ -35,7 +35,7 @@
 
 #include <openssl/ssl.h>
 
-#if defined(HAVE_PROXY_SSL_PATCH) || defined(HAVE_SSL_VERIFY_PATCH)
+#ifdef HAVE_PROXY_SSL_PATCH
 
 #if defined(LIBRESSL_VERSION_NUMBER)
 /* do nothing */
@@ -50,7 +50,7 @@
 #endif
 #endif
 
-#endif
+#endif /* HAVE_PROXY_SSL_PATCH */
 #endif /* NGX_STREAM_SSL */
 
 #include "ngx_stream_lua_request.h"
