@@ -279,6 +279,15 @@ ngx_stream_lua_ssl_client_hello_handler(ngx_ssl_conn_t *ssl_conn,
         }
 
         cctx->ctx_ref = LUA_NOREF;
+
+        dd("setting cctx");
+
+        if (SSL_set_ex_data(c->ssl->connection,
+                            ngx_stream_lua_ssl_ctx_index, cctx) == 0)
+        {
+            ngx_ssl_error(NGX_LOG_ALERT, c->log, 0, "SSL_set_ex_data() failed");
+            goto failed;
+        }
     }
 
     cctx->exit_code = 1;  /* successful by default */
@@ -286,15 +295,6 @@ ngx_stream_lua_ssl_client_hello_handler(ngx_ssl_conn_t *ssl_conn,
     cctx->request = r;
     cctx->entered_client_hello_handler = 1;
     cctx->done = 0;
-
-    dd("setting cctx");
-
-    if (SSL_set_ex_data(c->ssl->connection, ngx_stream_lua_ssl_ctx_index,
-                        cctx) == 0)
-    {
-        ngx_ssl_error(NGX_LOG_ALERT, c->log, 0, "SSL_set_ex_data() failed");
-        goto failed;
-    }
 
     lscf = ngx_stream_lua_get_module_srv_conf(r, ngx_stream_lua_module);
 
