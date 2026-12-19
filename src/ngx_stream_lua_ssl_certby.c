@@ -1425,11 +1425,7 @@ ngx_stream_lua_ffi_set_cert(ngx_stream_lua_request_t *r,
 
 #   else
 
-#ifdef OPENSSL_IS_BORINGSSL
-    size_t             i;
-#else
-    int                i;
-#endif
+    int                i, n;
     X509              *x509 = NULL;
     ngx_ssl_conn_t    *ssl_conn;
     STACK_OF(X509)    *chain = cdata;
@@ -1465,7 +1461,9 @@ ngx_stream_lua_ffi_set_cert(ngx_stream_lua_request_t *r,
 
     /* read rest of the chain */
 
-    for (i = 1; i < sk_X509_num(chain); i++) {
+    n = sk_X509_num(chain);
+
+    for (i = 1; i < n; i++) {
 
         x509 = sk_X509_value(chain, i);
         if (x509 == NULL) {
@@ -1571,11 +1569,7 @@ ngx_stream_lua_ffi_ssl_verify_client(ngx_stream_lua_request_t *r,
     X509                        *x509 = NULL;
     X509_NAME                   *subject = NULL;
     X509_STORE                  *ca_store = NULL;
-#ifdef OPENSSL_IS_BORINGSSL
-    size_t                      i;
-#else
-    int                         i;
-#endif
+    int                         i, n;
 
     ctx = ngx_stream_get_module_ctx(r->session, ngx_stream_lua_module);
     if (ctx == NULL) {
@@ -1639,7 +1633,9 @@ ngx_stream_lua_ffi_ssl_verify_client(ngx_stream_lua_request_t *r,
                 goto failed;
             }
 
-            for (i = 0; i < sk_X509_num(client_chain); i++) {
+            n = sk_X509_num(client_chain);
+
+            for (i = 0; i < n; i++) {
                 x509 = sk_X509_value(client_chain, i);
                 if (x509 == NULL) {
                     *err = "sk_X509_value() failed";
@@ -1676,7 +1672,9 @@ ngx_stream_lua_ffi_ssl_verify_client(ngx_stream_lua_request_t *r,
         }
 
         if (trusted_chain != NULL) {
-            for (i = 0; i < sk_X509_num(trusted_chain); i++) {
+            n = sk_X509_num(trusted_chain);
+
+            for (i = 0; i < n; i++) {
                 x509 = sk_X509_value(trusted_chain, i);
                 if (x509 == NULL) {
                     *err = "sk_X509_value() failed";
