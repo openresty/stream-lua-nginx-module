@@ -279,6 +279,15 @@ ngx_stream_lua_ssl_client_hello_handler(ngx_ssl_conn_t *ssl_conn,
         }
 
         cctx->ctx_ref = LUA_NOREF;
+
+        dd("setting cctx");
+
+        if (SSL_set_ex_data(c->ssl->connection,
+                            ngx_stream_lua_ssl_ctx_index, cctx) == 0)
+        {
+            ngx_ssl_error(NGX_LOG_ALERT, c->log, 0, "SSL_set_ex_data() failed");
+            goto failed;
+        }
     }
 
     cctx->exit_code = 1;  /* successful by default */
@@ -286,15 +295,6 @@ ngx_stream_lua_ssl_client_hello_handler(ngx_ssl_conn_t *ssl_conn,
     cctx->request = r;
     cctx->entered_client_hello_handler = 1;
     cctx->done = 0;
-
-    dd("setting cctx");
-
-    if (SSL_set_ex_data(c->ssl->connection, ngx_stream_lua_ssl_ctx_index,
-                        cctx) == 0)
-    {
-        ngx_ssl_error(NGX_LOG_ALERT, c->log, 0, "SSL_set_ex_data() failed");
-        goto failed;
-    }
 
     lscf = ngx_stream_lua_get_module_srv_conf(r, ngx_stream_lua_module);
 
@@ -553,7 +553,7 @@ int ngx_stream_lua_ffi_ssl_get_client_hello_server_name(
     size_t                   remaining, len;
 #endif
 
-    if (r->connection == NULL || r->connection->ssl == NULL) {
+    if (r == NULL || r->connection == NULL || r->connection->ssl == NULL) {
         *err = "bad request";
         return NGX_ERROR;
     }
@@ -632,7 +632,7 @@ ngx_stream_lua_ffi_ssl_get_client_hello_ext(ngx_stream_lua_request_t *r,
 {
     ngx_ssl_conn_t          *ssl_conn;
 
-    if (r->connection == NULL || r->connection->ssl == NULL) {
+    if (r == NULL || r->connection == NULL || r->connection->ssl == NULL) {
         *err = "bad request";
         return NGX_ERROR;
     }
@@ -664,7 +664,7 @@ ngx_stream_lua_ffi_ssl_set_protocols(ngx_stream_lua_request_t *r,
 
     ngx_ssl_conn_t    *ssl_conn;
 
-    if (r->connection == NULL || r->connection->ssl == NULL) {
+    if (r == NULL || r->connection == NULL || r->connection->ssl == NULL) {
         *err = "bad request";
         return NGX_ERROR;
     }
@@ -733,7 +733,7 @@ ngx_stream_lua_ffi_ssl_set_ciphers(ngx_stream_lua_request_t *r,
         return NGX_ERROR;
     }
 
-    if (r->connection == NULL || r->connection->ssl == NULL) {
+    if (r == NULL || r->connection == NULL || r->connection->ssl == NULL) {
         *err = "bad request";
         return NGX_ERROR;
     }
@@ -804,7 +804,7 @@ ngx_stream_lua_ffi_ssl_set_ciphersuites(ngx_stream_lua_request_t *r,
         return NGX_ERROR;
     }
 
-    if (r->connection == NULL || r->connection->ssl == NULL) {
+    if (r == NULL || r->connection == NULL || r->connection->ssl == NULL) {
         *err = "bad request";
         return NGX_ERROR;
     }

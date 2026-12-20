@@ -282,6 +282,19 @@ ngx_stream_lua_proxy_ssl_verify_handler(X509_STORE_CTX *x509_store, void *arg)
         }
 
         cctx->ctx_ref = LUA_NOREF;
+        cctx->pool = ngx_create_pool(128, c->log);
+        if (cctx->pool == NULL) {
+            goto failed;
+        }
+
+        dd("setting cctx");
+
+        if (SSL_set_ex_data(c->ssl->connection,
+                            ngx_stream_lua_ssl_ctx_index, cctx) == 0)
+        {
+            ngx_ssl_error(NGX_LOG_ALERT, c->log, 0, "SSL_set_ex_data() failed");
+            goto failed;
+        }
     }
 
     cctx->connection = c;
@@ -289,19 +302,6 @@ ngx_stream_lua_proxy_ssl_verify_handler(X509_STORE_CTX *x509_store, void *arg)
     cctx->exit_code = 1;  /* successful by default */
     cctx->done = 0;
     cctx->entered_proxy_ssl_verify_handler = 1;
-    cctx->pool = ngx_create_pool(128, c->log);
-    if (cctx->pool == NULL) {
-        goto failed;
-    }
-
-    dd("setting cctx");
-
-    if (SSL_set_ex_data(c->ssl->connection, ngx_stream_lua_ssl_ctx_index,
-                        cctx) == 0)
-    {
-        ngx_ssl_error(NGX_LOG_ALERT, c->log, 0, "SSL_set_ex_data() failed");
-        goto failed;
-    }
 
     lscf = ngx_stream_lua_get_module_srv_conf(r, ngx_stream_lua_module);
 
@@ -562,18 +562,23 @@ int
 ngx_stream_lua_ffi_proxy_ssl_set_verify_result(ngx_stream_lua_request_t *r,
     int verify_result, char **err)
 {
-    ngx_stream_upstream_t           *u;
     ngx_ssl_conn_t                  *ssl_conn;
     ngx_connection_t                *c;
     ngx_stream_lua_ssl_ctx_t        *cctx;
 
-    u = r->session->upstream;
-    if (u == NULL) {
+    if (r == NULL || r->session == NULL) {
         *err = "bad request";
         return NGX_ERROR;
     }
 
-    c = u->peer.connection;
+    if (r->session->upstream == NULL
+        || r->session->upstream->peer.connection == NULL)
+    {
+        *err = "bad upstream";
+        return NGX_ERROR;
+    }
+
+    c = r->session->upstream->peer.connection;
     if (c == NULL || c->ssl == NULL) {
         *err = "bad upstream connection";
         return NGX_ERROR;
@@ -605,18 +610,23 @@ int
 ngx_stream_lua_ffi_proxy_ssl_get_verify_result(ngx_stream_lua_request_t *r,
     char **err)
 {
-    ngx_stream_upstream_t           *u;
     ngx_ssl_conn_t                  *ssl_conn;
     ngx_connection_t                *c;
     ngx_stream_lua_ssl_ctx_t        *cctx;
 
-    u = r->session->upstream;
-    if (u == NULL) {
+    if (r == NULL || r->session == NULL) {
         *err = "bad request";
         return NGX_ERROR;
     }
 
-    c = u->peer.connection;
+    if (r->session->upstream == NULL
+        || r->session->upstream->peer.connection == NULL)
+    {
+        *err = "bad upstream";
+        return NGX_ERROR;
+    }
+
+    c = r->session->upstream->peer.connection;
     if (c == NULL || c->ssl == NULL) {
         *err = "bad upstream connection";
         return NGX_ERROR;
@@ -646,19 +656,24 @@ void *
 ngx_stream_lua_ffi_proxy_ssl_get_verify_cert(ngx_stream_lua_request_t *r,
     char **err)
 {
-    ngx_stream_upstream_t           *u;
     ngx_ssl_conn_t                  *ssl_conn;
     ngx_connection_t                *c;
     ngx_stream_lua_ssl_ctx_t        *cctx;
     X509                            *x509;
 
-    u = r->session->upstream;
-    if (u == NULL) {
+    if (r == NULL || r->session == NULL) {
         *err = "bad request";
         return NULL;
     }
 
-    c = u->peer.connection;
+    if (r->session->upstream == NULL
+        || r->session->upstream->peer.connection == NULL)
+    {
+        *err = "bad upstream";
+        return NULL;
+    }
+
+    c = r->session->upstream->peer.connection;
     if (c == NULL || c->ssl == NULL) {
         *err = "bad upstream connection";
         return NULL;
