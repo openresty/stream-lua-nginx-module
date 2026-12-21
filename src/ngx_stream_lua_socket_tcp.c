@@ -446,6 +446,8 @@ ngx_stream_lua_inject_socket_tcp_api(ngx_log_t *log, lua_State *L)
     lua_createtable(L, 0 /* narr */, 1 /* nrec */); /* metatable */
     lua_pushcfunction(L, ngx_stream_lua_socket_tcp_upstream_destroy);
     lua_setfield(L, -2, "__gc");
+    lua_pushvalue(L, -1);
+    lua_setfield(L, LUA_REGISTRYINDEX, "__tcp_upstream_userdata_mt");
     lua_rawset(L, LUA_REGISTRYINDEX);
     /* }}} */
 
@@ -3711,6 +3713,10 @@ ngx_stream_lua_socket_tcp_read(ngx_stream_lua_request_t *r,
             return NGX_ERROR;
         }
 
+        if (!u->raw_downstream && !u->body_downstream) {
+            u->bytes_received += n;
+        }
+
         b->last += n;
 
         if (u->raw_downstream) {
@@ -4811,6 +4817,10 @@ ngx_stream_lua_socket_send(ngx_stream_lua_request_t *r,
         n = c->send(c, b->pos, b->last - b->pos);
 
         if (n >= 0) {
+            if (!u->raw_downstream && !u->body_downstream) {
+                u->bytes_sent += n;
+            }
+
             b->pos += n;
 
             if (b->pos == b->last) {
@@ -7934,6 +7944,21 @@ ngx_stream_lua_cleanup_conn_pools(lua_State *L)
     }
 
     lua_pop(L, 1);
+}
+
+
+int
+ngx_stream_lua_ffi_socket_tcp_getbytes(ngx_stream_lua_request_t *r,
+    ngx_stream_lua_socket_tcp_upstream_t *u, int64_t *bytes)
+{
+    if (u->request != r) {
+        return NGX_ERROR;
+    }
+
+    bytes[0] = u->bytes_sent;
+    bytes[1] = u->bytes_received;
+
+    return NGX_OK;
 }
 
 

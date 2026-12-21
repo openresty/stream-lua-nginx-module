@@ -124,6 +124,8 @@ ngx_http_lua module.
 
 [Back to TOC](#table-of-contents)
 
+For outgoing TCP cosockets, [tcpsock:getbytes()](https://github.com/openresty/lua-nginx-module#tcpsockgetbytes) reports plaintext bytes written and read during the current connection attempt.
+
 Directives
 ----------
 
