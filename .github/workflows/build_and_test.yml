@@ -158,6 +158,8 @@ jobs:
           export LD_LIBRARY_PATH=$LUAJIT_LIB:$LD_LIBRARY_PATH
           export PATH=$PWD/work/nginx/sbin:$PWD/../openresty-devel-utils:$PATH
           export NGX_BUILD_CC=$CC
+          cat patches/nginx-${{ matrix.NGINX_VERSION }}-stream_proxy_ssl_alpn_ctx.patch \
+            >> ../openresty/patches/nginx/${{ matrix.NGINX_VERSION }}/nginx-${{ matrix.NGINX_VERSION }}-stream_proxy_timeout_fields.patch
           sh util/build.sh ${{ matrix.NGINX_VERSION }} > build.log 2>&1 || (cat build.log && exit 1)
           nginx -V
           ldd "$(command -v nginx)" | grep -E 'luajit|ssl|pcre|libasan'

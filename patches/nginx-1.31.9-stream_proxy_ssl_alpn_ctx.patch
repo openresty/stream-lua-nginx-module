@@ -1,0 +1,62 @@
+--- a/src/stream/ngx_stream.h
++++ b/src/stream/ngx_stream.h
+@@ -316,10 +316,14 @@
+ typedef struct {
+     ngx_msec_t                       connect_timeout;
+     ngx_msec_t                       timeout;
++#if (NGX_STREAM_SSL)
++    ngx_str_t                     ssl_alpn;
++#endif
+ } ngx_stream_proxy_ctx_t;
+ 
+ 
+ #define NGX_STREAM_HAVE_PROXY_TIMEOUT_FIELDS_PATCH 1
++#define NGX_STREAM_PROXY_SSL_ALPN_CTX  1
+ 
+ 
+ #define NGX_STREAM_MODULE       0x4d525453     /* "STRM" */
+--- a/src/stream/ngx_stream_proxy_module.c
++++ b/src/stream/ngx_stream_proxy_module.c
+@@ -110,7 +110,8 @@
+ static void ngx_stream_proxy_ssl_handshake(ngx_connection_t *pc);
+ static void ngx_stream_proxy_ssl_save_session(ngx_connection_t *c);
+ static ngx_int_t ngx_stream_proxy_ssl_name(ngx_stream_session_t *s);
+-static ngx_int_t ngx_stream_proxy_ssl_alpn(ngx_stream_session_t *s);
++static ngx_int_t ngx_stream_proxy_ssl_alpn(ngx_stream_session_t *s,
++    ngx_str_t *alpn);
+ static ngx_int_t ngx_stream_proxy_ssl_certificate(ngx_stream_session_t *s);
+ static ngx_int_t ngx_stream_proxy_merge_ssl(ngx_conf_t *cf,
+     ngx_stream_proxy_srv_conf_t *conf, ngx_stream_proxy_srv_conf_t *prev);
+@@ -1338,8 +1339,10 @@
+         }
+     }
+ 
++    ngx_str_null(&ctx->ssl_alpn);
++
+     if (pscf->ssl_alpn) {
+-        if (ngx_stream_proxy_ssl_alpn(s) != NGX_OK) {
++        if (ngx_stream_proxy_ssl_alpn(s, &ctx->ssl_alpn) != NGX_OK) {
+             ngx_stream_proxy_finalize(s, NGX_STREAM_INTERNAL_SERVER_ERROR);
+             return;
+         }
+@@ -1545,7 +1548,7 @@
+ 
+ 
+ static ngx_int_t
+-ngx_stream_proxy_ssl_alpn(ngx_stream_session_t *s)
++ngx_stream_proxy_ssl_alpn(ngx_stream_session_t *s, ngx_str_t *alpn)
+ {
+ #ifdef TLSEXT_TYPE_application_layer_protocol_negotiation
+ 
+@@ -1621,8 +1624,11 @@
+         ngx_ssl_error(NGX_LOG_ERR, c->log, 0,
+                       "SSL_set_alpn_protos() failed");
+         return NGX_ERROR;
+     }
++
++    alpn->data = buf;
++    alpn->len = len;
+ 
+ #endif
+ 
+     return NGX_OK;

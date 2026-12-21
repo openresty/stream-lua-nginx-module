@@ -177,6 +177,11 @@ typedef struct ngx_stream_lua_srv_conf_s  ngx_stream_lua_srv_conf_t;
 typedef struct ngx_stream_lua_balancer_peer_data_s
     ngx_stream_lua_balancer_peer_data_t;
 
+#if (NGX_STREAM_SSL && HAVE_NGX_STREAM_BALANCER_EXPORT_PATCH)
+typedef struct ngx_stream_lua_balancer_ssl_cache_s
+    ngx_stream_lua_balancer_ssl_cache_t;
+#endif
+
 
 typedef struct ngx_stream_lua_sema_mm_s  ngx_stream_lua_sema_mm_t;
 
@@ -351,6 +356,10 @@ struct ngx_stream_lua_srv_conf_s {
         u_char             *src_key;
 
         ngx_stream_lua_srv_conf_handler_pt        handler;
+#if (NGX_STREAM_SSL && HAVE_NGX_STREAM_BALANCER_EXPORT_PATCH)
+        ngx_uint_t                                ssl_session_cache_size;
+        ngx_stream_lua_balancer_ssl_cache_t      *ssl_sessions;
+#endif
     } balancer;
 
 };
