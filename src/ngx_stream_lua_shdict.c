@@ -1822,6 +1822,9 @@ allocated:
 
     sd->value_len = (uint32_t) sizeof(double);
 
+    /* the rbtree compares the key bytes of nodes with the same hash */
+    ngx_memcpy(sd->data, key, key_len);
+
     ngx_rbtree_insert(&ctx->sh->rbtree, node);
 
     ngx_queue_insert_head(&ctx->sh->lru_queue, &sd->queue);
@@ -1842,7 +1845,7 @@ setvalue:
 
     sd->value_type = (uint8_t) LUA_TNUMBER;
 
-    p = ngx_copy(sd->data, key, key_len);
+    p = sd->data + key_len;
     ngx_memcpy(p, (double *) &num, sizeof(double));
 
     ngx_shmtx_unlock(&ctx->shpool->mutex);
