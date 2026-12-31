@@ -540,17 +540,16 @@ Note that this API cannot be used if consumption of client data has occurred. Fo
 `reqsock:receive`. If such an attempt was made, the Lua error `"attempt to peek on a consumed socket"` will
 be thrown. Consuming client data after calling this API is allowed and safe.
 
-Here is an example of using this API:
+The following example assumes a simple protocol whose first byte contains the payload length.
+It is not an HTTP parser: for HTTP requests, the first byte is the first character of the request method.
 
 ```lua
 local sock = assert(ngx.req.socket())
 
-local data = assert(sock:peek(1)) -- peek the first 1 byte that contains the length
-data = string.byte(data)
+local length = string.byte(assert(sock:peek(1)))
+local frame = assert(sock:peek(length + 1)) -- peek the length byte and the payload
 
-data = assert(sock:peek(data + 1)) -- peek the length + the size byte
-
-local payload = data:sub(2) -- trim the length byte to get actual payload
+local payload = frame:sub(2) -- trim the length byte to get actual payload
 
 ngx.log(ngx.INFO, "payload is: ", payload)
 ```
